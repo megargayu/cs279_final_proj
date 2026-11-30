@@ -60,9 +60,6 @@ class DataLoader(ABC):
 
 
 class CASP14(DataLoader):
-    def __init__(self, data_path: Path):
-        self.data_path = data_path
-
     def experimental_path(self, id: str) -> Path:
         """
         Find the experimental structure for a refinement target id.
@@ -73,6 +70,7 @@ class CASP14(DataLoader):
         with its v/x suffix stripped when there is no exact match.
         """
         # Some CASP14 targets have multiple starting models (e.g. R1040v1, R1040v2)
+        # that map to potentially different experimental structures.
         exact = self.data_path / "experimental" / f"{id}.pdb"
         if exact.exists():
             return exact
@@ -84,5 +82,5 @@ class CASP14(DataLoader):
             return base
 
         raise FileNotFoundError(
-            f"No experimental structure for {id} (tried {base.name})"
+            f"No experimental structure for {id} (tried {exact.name} and {base.name})"
         )
