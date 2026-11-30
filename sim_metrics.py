@@ -1,13 +1,19 @@
 """
 Similarity metrics between two structures; e.g. RMSD.
+
+Per-residue metrics (see `residue_rmsd`) are keyed like `eval_metrics.residue_metrics`,
+so they can be joined onto its feature rows as training targets.
 """
 
 from pyrosetta.rosetta.core.pose import Pose
 from pyrosetta.rosetta.core.scoring import rmsd_atoms
 from pyrosetta.rosetta.core.simple_metrics.metrics import RMSDMetric
+from pyrosetta.rosetta.core.simple_metrics.per_residue_metrics import (
+    PerResidueRMSDMetric,
+)
 from pyrosetta.rosetta.std import map_unsigned_long_unsigned_long
 
-from eval_metrics import protein_residues, residue_key
+from eval_metrics import Metrics, ResidueKey, protein_residues, residue_key
 
 
 def residue_mapping(pose_1: Pose, pose_2: Pose) -> map_unsigned_long_unsigned_long:
@@ -34,10 +40,40 @@ def ca_rmsd(model: Pose, reference: Pose) -> float:
     missing backbone atoms) are excluded. Does not reject any atoms, and does not
     do multiple cycles like PyMOL. Neither input pose is moved.
     """
-    metric = RMSDMetric()
+    metric = _ca_superimposed(RMSDMetric(), model, reference)
+    return metric.calculate(model)
+
+
+def residue_rmsd(model: Pose, reference: Pose) -> dict[ResidueKey, Metrics]:
+    """
+    Per-residue CA RMSD, i.e. the distance between each residue's CA in the model
+    and in the reference after the same global CA superposition as `ca_rmsd`.
+    Combining them (root mean square over residues) gives back `ca_rmsd`.
+
+    Uses Rosetta's PerResidueRMSDMetric. Returns a mapping from residue key
+    (see `eval_metrics.residue_key`) to {"ca_rmsd": Å}, for model residues
+    present in the reference only. Neither input pose is moved.
+    """
+    mapping = residue_mapping(model, reference)
+    metric = _ca_superimposed(PerResidueRMSDMetric(), model, reference, mapping)
+    # The metric also returns NaN for model residues missing from the reference.
+    values = metric.calculate(model)
+    return {residue_key(model, i): {"ca_rmsd": values[i]} for i, _ in mapping.items()}
+
+
+def _ca_superimposed(
+    metric,
+    model: Pose,
+    reference: Pose,
+    mapping: map_unsigned_long_unsigned_long | None = None,
+):
+    """
+    Configure an RMSDMetric or PerResidueRMSDMetric for CA atoms, superimposed
+    on the residues matched by `residue_mapping`.
+    """
     metric.set_comparison_pose(reference)
     metric.set_rmsd_type(rmsd_atoms.rmsd_protein_bb_ca)
-    metric.set_run_superimpose(True)  # RMSDMetric doesn't superimpose by default
-    metric.set_residue_mapping(residue_mapping(model, reference))
+    metric.set_run_superimpose(True)  # the RMSD metrics don't superimpose by default
+    metric.set_residue_mapping(mapping or residue_mapping(model, reference))
     metric.set_corresponding_atoms_robust(False)  # fail instead of skipping atoms
-    return metric.calculate(model)
+    return metric
