@@ -53,15 +53,19 @@ def init_rosetta():
 
 
 def load_pose(path: Path) -> Pose:
-    """Load a PDB file into a PyRosetta pose."""
+    """
+    Load a PDB file into a PyRosetta pose.
+
+    Reads the file in Python because Rosetta can't open paths containing spaces.
+    """
     init_rosetta()
-    return pyrosetta.pose_from_pdb(str(path))
+    return pyrosetta.io.pose_from_pdbstring(Path(path).read_text())
 
 
 def residue_key(pose: Pose, i: int) -> ResidueKey:
     """
-    Key for pose residue i matching Bio.PDB's (chain id, residue id) convention,
-    as used by `sim_metrics.ca_atoms`.
+    Key for pose residue i in Bio.PDB's (chain id, residue id) convention,
+    also used to match residues across structures in `sim_metrics.residue_mapping`.
     """
     info = pose.pdb_info()
     return (info.chain(i), (" ", info.number(i), info.icode(i)))
