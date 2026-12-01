@@ -1,27 +1,35 @@
 """
 Features and models for predicting per-residue error from the residue dataset
-(`dataset.py`): feature construction, the standardized RidgeCV pipeline and
-grouped cross-validation helpers.
+(`dataset.py`): feature construction, protein-relative targets, the
+standardized ElasticNetCV pipeline and grouped cross-validation helpers.
 """
 
 import numpy as np
 import pandas as pd
-from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
-from sklearn.linear_model import RidgeCV
-from sklearn.model_selection import cross_val_predict, cross_validate
+import sklearn
+from scipy.stats import spearmanr
+from sklearn.compose import ColumnTransformer
+from sklearn.linear_model import ElasticNetCV
+from sklearn.model_selection import GroupKFold, cross_validate
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from dataset import ID_COLUMNS, TARGETS
 from utils import ANGLE_METRICS
 
+# Lets `groups` reach ElasticNetCV's inner splitter, so α and the L1 ratio are
+# chosen on held-out proteins rather than held-out residues.
+sklearn.set_config(enable_metadata_routing=True)
+
 # Labels duplicating ss_*/sc_neighbors, one of each sum-to-1 set, and a per-aa constant.
 DROPPED = ["dssp", "layer", "ss_L", "struct_frac_L", "ref"]
 ANGLES = ["phi", "psi", "omega_angle"]  # ordered list of utils.ANGLE_METRICS
 assert set(ANGLES) == ANGLE_METRICS
 CATEGORICAL = ["aa"]
-LOG_TARGETS = {"ca_rmsd"}  # fit on log1p(target), predicted back in the original units
-ALPHAS = np.logspace(-2, 5, 15)
+LOG_TARGETS = {"ca_rmsd"}  # log1p before standardizing within the protein
+PROTEIN = "target_id"  # one starting model: the unit targets are relative to and ρ is scored in
+L1_RATIOS = [0.1, 0.5, 0.7, 0.9, 0.95, 1.0]  # sklearn's advice: weight the grid toward lasso
+INNER_FOLDS = 5
 
 SCORING = {
     "R²": "r2",
@@ -48,8 +56,27 @@ def feature_sets(X: pd.DataFrame) -> dict[str, list[str]]:
     }
 
 
-def make_model(columns: list[str], target: str):
-    """Standardize + one-hot, then RidgeCV; log1p-transformed target for LOG_TARGETS."""
+def relative_target(df: pd.DataFrame, target: str) -> pd.Series:
+    """
+    The target as a z-score within its own starting model (log1p first for
+    LOG_TARGETS), so each residue is scored against the rest of its protein.
+
+    The transform uses only that protein's residues, so applying it before CV
+    leaks nothing across folds. It is monotone within a protein, so per-protein
+    Spearman ρ on it equals ρ on the raw target.
+    """
+    y = df[target]
+    if target in LOG_TARGETS:
+        y = np.log1p(y)
+    by_protein = y.groupby(df[PROTEIN])
+    return ((y - by_protein.transform("mean")) / by_protein.transform("std")).rename(target)
+
+
+def make_model(columns: list[str]) -> Pipeline:
+    """
+    Standardize + one-hot, then ElasticNetCV. α and the L1 ratio are picked by
+    GroupKFold on the `groups` passed to fit (route them with `params`).
+    """
     numeric = [c for c in columns if c not in CATEGORICAL]
     preprocess = ColumnTransformer(
         [
@@ -62,25 +89,31 @@ def make_model(columns: list[str], target: str):
         ],
         verbose_feature_names_out=False,
     )
-    model = Pipeline([("preprocess", preprocess), ("regression", RidgeCV(alphas=ALPHAS))])
-    if target in LOG_TARGETS:
-        return TransformedTargetRegressor(regressor=model, func=np.log1p, inverse_func=np.expm1)
-    return model
-
-
-def fitted_pipeline(estimator) -> Pipeline:
-    """The fitted preprocess + ridge pipeline, unwrapping the target transform if any."""
-    if isinstance(estimator, TransformedTargetRegressor):
-        return estimator.regressor_
-    return estimator
-
-
-def evaluate(model, X: pd.DataFrame, y: pd.Series, groups: pd.Series, cv):
-    """Grouped CV scores (mean ± SD over folds), fold estimators and out-of-fold predictions."""
-    scores = cross_validate(
-        model, X, y, groups=groups, cv=cv, scoring=SCORING, return_estimator=True
+    regression = ElasticNetCV(
+        l1_ratio=L1_RATIOS, cv=GroupKFold(INNER_FOLDS), max_iter=10_000, n_jobs=-1
     )
-    predictions = cross_val_predict(model, X, y, groups=groups, cv=cv)
+    return Pipeline([("preprocess", preprocess), ("regression", regression)])
+
+
+def evaluate(model, X: pd.DataFrame, y: pd.Series, groups: pd.Series, splits, params=None):
+    """
+    Scores (mean ± SD over folds), fold estimators and out-of-fold predictions.
+
+    `splits` is a list of (train, test) index arrays, fixed up front so that the
+    `groups` routed through `params` reach only the model's inner CV.
+    """
+    scores = cross_validate(
+        model,
+        X,
+        y,
+        cv=splits,
+        scoring=SCORING,
+        params=params,
+        return_estimator=True,
+    )
+    predictions = pd.Series(np.nan, index=y.index)
+    for estimator, (_, test) in zip(scores["estimator"], splits):
+        predictions.iloc[test] = estimator.predict(X.iloc[test])
     row = {}
     for metric in SCORING:
         values = scores[f"test_{metric}"] * (1 if metric == "R²" else -1)
@@ -88,15 +121,22 @@ def evaluate(model, X: pd.DataFrame, y: pd.Series, groups: pd.Series, cv):
     return row, scores["estimator"], predictions
 
 
+def per_protein_spearman(y: pd.Series, predicted: pd.Series, proteins: pd.Series) -> pd.Series:
+    """Spearman ρ between true and predicted error within each protein."""
+    frame = pd.DataFrame({"y": y, "predicted": predicted, "protein": proteins})
+    return frame.groupby("protein").apply(
+        lambda p: spearmanr(p["y"], p["predicted"]).statistic, include_groups=False
+    )
+
+
 def fold_coefficients(estimators) -> pd.DataFrame:
     """One row per fitted fold estimator, one column per (preprocessed) feature."""
-    rows = []
-    for estimator in estimators:
-        pipeline = fitted_pipeline(estimator)
-        rows.append(
+    return pd.DataFrame(
+        [
             pd.Series(
                 pipeline.named_steps["regression"].coef_,
                 index=pipeline.named_steps["preprocess"].get_feature_names_out(),
             )
-        )
-    return pd.DataFrame(rows)
+            for pipeline in estimators
+        ]
+    )
