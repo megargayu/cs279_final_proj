@@ -1,17 +1,20 @@
 """
-Similarity metrics between two structures; e.g. RMSD.
+Similarity metrics between two structures; e.g. RMSD and lDDT.
 
-Per-residue metrics (see `residue_rmsd`) are keyed like `eval_metrics.residue_metrics`,
+Per-residue metrics (see `residue_rmsd`, `residue_lddt`) are keyed like `eval_metrics.residue_metrics`,
 so they can be joined onto its feature rows as training targets.
 """
 
 from pyrosetta.rosetta.core.pose import Pose
-from pyrosetta.rosetta.core.scoring import rmsd_atoms
+from pyrosetta.rosetta.core.scoring import lDDT_Calculator, rmsd_atoms
 from pyrosetta.rosetta.core.simple_metrics.metrics import RMSDMetric
 from pyrosetta.rosetta.core.simple_metrics.per_residue_metrics import (
     PerResidueRMSDMetric,
 )
-from pyrosetta.rosetta.std import map_unsigned_long_unsigned_long
+from pyrosetta.rosetta.std import (
+    map_unsigned_long_double,
+    map_unsigned_long_unsigned_long,
+)
 
 from eval_metrics import Metrics, ResidueKey, protein_residues, residue_key
 
@@ -78,4 +81,33 @@ def _ca_superimposed(
     metric.set_corresponding_atoms_robust(False)  # fail instead of skipping atoms
     return metric
 
-# TODO: Add LDDT?
+
+def lddt(model: Pose, reference: Pose) -> float:
+    """
+    Global lDDT (0-1, higher is better) of a model against a reference, over the
+    residues present in both (see `residue_mapping`).
+
+    lDDT compares all heavy-atom distances within 15 Å in the reference with the
+    same distances in the model, so unlike RMSD it needs no superposition and
+    isn't dominated by rigid-body shifts of whole domains.
+
+    Uses Rosetta's lDDT_Calculator (SWISS-MODEL defaults, considering
+    chemically equivalent atoms like PHE ring flips; no stereochemistry
+    penalties). Neither input pose is moved.
+    """
+    return lDDT_Calculator()(reference, model, residue_mapping(reference, model))
+
+
+def residue_lddt(model: Pose, reference: Pose) -> dict[ResidueKey, Metrics]:
+    """
+    Per-residue lDDT (0-1, higher is better), computed like `lddt`.
+
+    Returns a mapping from residue key (see `eval_metrics.residue_key`) to
+    {"lddt": value}, for residues present in both structures only.
+    """
+    values = map_unsigned_long_double()
+    lDDT_Calculator().residue_lDDT(
+        reference, model, residue_mapping(reference, model), values
+    )
+    # Rosetta indexes the result by the reference's residues.
+    return {residue_key(reference, i): {"lddt": v} for i, v in values.items()}
