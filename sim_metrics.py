@@ -77,3 +77,5 @@ def _ca_superimposed(
     metric.set_residue_mapping(mapping or residue_mapping(model, reference))
     metric.set_corresponding_atoms_robust(False)  # fail instead of skipping atoms
     return metric
+
+# TODO: Add LDDT?

@@ -6,10 +6,8 @@ Metrics are calculated per residue (see `residue_metrics`).
 """
 
 import ast
-from pathlib import Path
 
 import pyrosetta
-from pyrosetta.rosetta.basic import was_init_called
 from pyrosetta.rosetta.core.pose import Pose
 from pyrosetta.rosetta.core.pose.metrics import CalculatorFactory
 from pyrosetta.rosetta.core.pose.metrics.simple_calculators import SasaCalculatorLegacy
@@ -44,22 +42,6 @@ BUR_UNSAT_CALC = "eval_metrics_bur_unsat"
 # The global RNG is reseeded before each packstat call so results are repeatable.
 PACKSTAT_OVERSAMPLE = 5
 PACKSTAT_SEED = 1111
-
-
-def init_rosetta():
-    """Initialize PyRosetta once, ignoring ligands/waters it can't parameterize."""
-    if not was_init_called():
-        pyrosetta.init("-ignore_unrecognized_res -ignore_waters -mute all")
-
-
-def load_pose(path: Path) -> Pose:
-    """
-    Load a PDB file into a PyRosetta pose.
-
-    Reads the file in Python because Rosetta can't open paths containing spaces.
-    """
-    init_rosetta()
-    return pyrosetta.io.pose_from_pdbstring(Path(path).read_text())
 
 
 def residue_key(pose: Pose, i: int) -> ResidueKey:

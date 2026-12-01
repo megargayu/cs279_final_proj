@@ -2,12 +2,28 @@ import re
 from abc import ABC
 from pathlib import Path
 
-from Bio.PDB import PDBParser
+import pyrosetta
+from pyrosetta.rosetta.basic import was_init_called
+from pyrosetta.rosetta.core.pose import Pose
 
 
 class DataLoader(ABC):
     def __init__(self, data_path: Path):
         self.data_path = data_path
+
+    def _init_rosetta(self):
+        """Initialize PyRosetta once, ignoring ligands/waters it can't parameterize."""
+        if not was_init_called():
+            pyrosetta.init("-ignore_unrecognized_res -ignore_waters -mute all")
+
+    def _load_pose(self, path: Path) -> Pose:
+        """
+        Load a PDB file into a PyRosetta pose.
+
+        Reads the file in Python because Rosetta can't open paths containing spaces.
+        """
+        self._init_rosetta()
+        return pyrosetta.io.pose_from_pdbstring(path.read_text())
 
     def starting_path(self, id: str) -> Path:
         """
@@ -30,19 +46,19 @@ class DataLoader(ABC):
             f"No experimental structure for {id} (tried {exact.name})"
         )
 
-    def load_starting(self, id: str, parser: PDBParser):
+    def load_starting(self, id: str):
         """
         Load the starting structure for a refinement target id.
         """
-        return parser.get_structure(id, self.starting_path(id))
+        return self._load_pose(self.starting_path(id))
 
-    def load_experimental(self, id: str, parser: PDBParser):
+    def load_experimental(self, id: str):
         """
         Load the experimental structure for a refinement target id.
         """
-        return parser.get_structure(id, self.experimental_path(id))
+        return self._load_pose(self.experimental_path(id))
 
-    def all_ids(self) -> list[str]:
+    def all_ids(self) -> set[str]:
         """
         List all refinement target ids for which we have starting and experimental structures.
         """
