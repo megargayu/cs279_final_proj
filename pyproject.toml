@@ -7,4 +7,14 @@ requires-python = ">=3.14"
 dependencies = [
     "biopython>=1.88",
     "pyrosetta>=2026.29",
+    "seaborn>=0.13.2",
 ]
+
+[[tool.uv.index]]
+name = "pyrosetta"
+url = "https://west.rosettacommons.org/pyrosetta/quarterly/release"
+format = "flat"
+explicit = true
+
+[tool.uv.sources]
+pyrosetta = { index = "pyrosetta" }
