@@ -1,10 +1,12 @@
-import re
+import warnings
 from abc import ABC
 from pathlib import Path
 
 import pyrosetta
 from pyrosetta.rosetta.basic import was_init_called
 from pyrosetta.rosetta.core.pose import Pose
+
+from casp_download import base_target, ensure_downloaded, round_path
 
 
 class DataLoader(ABC):
@@ -25,10 +27,14 @@ class DataLoader(ABC):
         self._init_rosetta()
         return pyrosetta.io.pose_from_pdbstring(path.read_text())
 
+    def _ensure_data(self):
+        """Hook for subclasses that can fetch missing data. Called before any file lookup."""
+
     def starting_path(self, id: str) -> Path:
         """
         Find the starting structure for a refinement target id.
         """
+        self._ensure_data()
         exact = self.data_path / "starting" / f"{id}.pdb"
         if exact.exists():
             return exact
@@ -39,6 +45,7 @@ class DataLoader(ABC):
         """
         Find the experimental structure for a refinement target id.
         """
+        self._ensure_data()
         exact = self.data_path / "experimental" / f"{id}.pdb"
         if exact.exists():
             return exact
@@ -69,13 +76,39 @@ class DataLoader(ABC):
         return self._all_ids
 
     def _compute_all_ids(self):
-        self._all_ids = {
-            self.starting_path(f.stem).stem
-            for f in (self.data_path / "starting").glob("*.pdb")
-        }
+        self._ensure_data()
+        self._all_ids, missing = set(), []
+        for f in sorted((self.data_path / "starting").glob("*.pdb")):
+            try:
+                self.experimental_path(f.stem)
+            except FileNotFoundError:
+                missing.append(f.stem)
+                continue
+            self._all_ids.add(f.stem)
+        if missing:
+            warnings.warn(
+                f"Skipping {len(missing)} starting models in {self.data_path} "
+                f"with no experimental structure: {', '.join(missing)}",
+                stacklevel=3,
+            )
 
 
-class CASP14(DataLoader):
+class CASPRefinement(DataLoader):
+    """
+    Refinement targets from one CASP round, downloaded on first use if missing
+    (see `casp_download.py`).
+    """
+
+    def __init__(self, round: int, data_path: Path | None = None):
+        super().__init__(data_path or round_path(round))
+        self.round = round
+        self._data_checked = False
+
+    def _ensure_data(self):
+        if not self._data_checked:
+            ensure_downloaded(self.round, self.data_path)
+            self._data_checked = True
+
     def experimental_path(self, id: str) -> Path:
         """
         Find the experimental structure for a refinement target id.
@@ -85,18 +118,41 @@ class CASP14(DataLoader):
         experimental structure (R1040.pdb, R1029.pdb), so fall back to the id
         with its v/x suffix stripped when there is no exact match.
         """
-        # Some CASP14 targets have multiple starting models (e.g. R1040v1, R1040v2)
-        # that map to potentially different experimental structures.
+        self._ensure_data()
+        # Some CASP14 targets have multiple starting models (e.g. R1053v1, R1053v2)
+        # with their own experimental file.
         exact = self.data_path / "experimental" / f"{id}.pdb"
         if exact.exists():
             return exact
 
         # Otherwise, check if the base target's experimental structure exists (e.g. R1040.pdb)
-        base_id = re.sub(r"[vx]\d+$", "", id)
-        base = self.data_path / "experimental" / f"{base_id}.pdb"
+        base = self.data_path / "experimental" / f"{base_target(id)}.pdb"
         if base.exists():
             return base
 
         raise FileNotFoundError(
             f"No experimental structure for {id} (tried {exact.name} and {base.name})"
         )
+
+
+class CASP11(CASPRefinement):
+    def __init__(self, data_path: Path | None = None):
+        super().__init__(11, data_path)
+
+
+class CASP12(CASPRefinement):
+    def __init__(self, data_path: Path | None = None):
+        super().__init__(12, data_path)
+
+
+class CASP13(CASPRefinement):
+    def __init__(self, data_path: Path | None = None):
+        super().__init__(13, data_path)
+
+
+class CASP14(CASPRefinement):
+    def __init__(self, data_path: Path | None = None):
+        super().__init__(14, data_path)
+
+
+ALL_CASP = [CASP11, CASP12, CASP13, CASP14]
