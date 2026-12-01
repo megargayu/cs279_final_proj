@@ -1,6 +1,6 @@
 """
 Features and models for predicting per-residue error from the residue dataset
-(`dataset.py`): feature construction, protein-relative targets, the
+(`dataset.py`): protein-relative (z-scored) features and targets, the
 standardized ElasticNetCV pipeline and grouped cross-validation helpers.
 """
 
@@ -30,6 +30,7 @@ LOG_TARGETS = {"ca_rmsd"}  # log1p before standardizing within the protein
 PROTEIN = "target_id"  # one starting model: the unit targets are relative to and ρ is scored in
 L1_RATIOS = [0.1, 0.5, 0.7, 0.9, 0.95, 1.0]  # sklearn's advice: weight the grid toward lasso
 INNER_FOLDS = 5
+Z_CLIP = 5  # features that barely vary within a protein (omega, fa_rep) otherwise reach |z| ≈ 20
 
 SCORING = {
     "R²": "r2",
@@ -39,21 +40,36 @@ SCORING = {
 
 
 def make_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Model inputs: drop ids, targets and redundant columns; angles become sin/cos."""
+    """
+    Model inputs: drop ids, targets and redundant columns; angles become sin/cos.
+
+    Every numeric residue feature is z-scored within its starting model, using
+    that model's own features only (no targets, so nothing leaks across folds):
+    0 where the protein's SD is 0, clipped to ±Z_CLIP. The whole-structure
+    `struct_*` columns are kept as-is but are not model inputs (`model_columns`).
+    """
     X = df.drop(columns=ID_COLUMNS + TARGETS + DROPPED)
     for angle in ANGLES:
         radians = np.deg2rad(X.pop(angle))
         X[f"sin_{angle}"] = np.sin(radians)
         X[f"cos_{angle}"] = np.cos(radians)
+
+    residue = residue_numeric(X)
+    by_protein = X[residue].groupby(df[PROTEIN])
+    sd = by_protein.transform("std")
+    z = (X[residue] - by_protein.transform("mean")) / sd.where(sd > 0)
+    X[residue] = z.fillna(0).clip(-Z_CLIP, Z_CLIP)
     return X
 
 
-def feature_sets(X: pd.DataFrame) -> dict[str, list[str]]:
-    """All features, and all but the whole-structure `struct_*` ones."""
-    return {
-        "all": list(X.columns),
-        "no struct_": [c for c in X.columns if not c.startswith("struct_")],
-    }
+def residue_numeric(X: pd.DataFrame) -> list[str]:
+    """Numeric per-residue features: not categorical and not whole-structure `struct_*`."""
+    return [c for c in X.columns if c not in CATEGORICAL and not c.startswith("struct_")]
+
+
+def model_columns(X: pd.DataFrame) -> list[str]:
+    """The model's inputs: the z-scored residue features and the one-hot `aa` (no `struct_*`)."""
+    return residue_numeric(X) + CATEGORICAL
 
 
 def relative_target(df: pd.DataFrame, target: str) -> pd.Series:
