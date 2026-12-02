@@ -1,9 +1,10 @@
 """
 Features and models for predicting per-residue error from the residue dataset
-(`dataset.py`): protein-relative (z-scored) features and targets, the
-standardized ElasticNetCV pipeline, a grouped-grid-searched LightGBM model,
-grouped cross-validation helpers, and out-of-fold attributions (SHAP for the
-trees, exact linear contributions for the elastic net).
+(`dataset.py`): sequence- and space-neighborhood context, protein-relative
+(z-scored) features and targets, the standardized ElasticNetCV pipeline, a
+grouped-grid-searched LightGBM model, grouped cross-validation helpers, and
+out-of-fold attributions (SHAP for the trees, exact linear contributions for
+the elastic net).
 """
 
 import numpy as np
@@ -11,6 +12,8 @@ import pandas as pd
 import shap
 import sklearn
 from lightgbm import LGBMRegressor
+from scipy.sparse import csr_matrix
+from scipy.spatial import cKDTree
 from scipy.stats import spearmanr
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import ElasticNetCV
@@ -18,7 +21,7 @@ from sklearn.model_selection import GridSearchCV, GroupKFold, cross_validate
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from dataset import ID_COLUMNS, TARGETS
+from dataset import COORD_COLUMNS, ID_COLUMNS, TARGETS
 from utils import ANGLE_METRICS
 
 # Lets `groups` reach ElasticNetCV's inner splitter, so α and the L1 ratio are
@@ -36,6 +39,25 @@ L1_RATIOS = [0.1, 0.5, 0.7, 0.9, 0.95, 1.0]  # sklearn's advice: weight the grid
 INNER_FOLDS = 5
 Z_CLIP = 5  # features that barely vary within a protein (omega, fa_rep) otherwise reach |z| ≈ 20
 AA_CATEGORIES = list("ACDEFGHIKLMNPQRSTVWY")  # fixed, so every fold encodes `aa` the same way
+# log1p before anything else: ≥ 0, and reaches ~10⁵ REU across chain gaps,
+# which would otherwise inflate its protein's SD and flatten every other z.
+LOG_FEATURES = ["cart_bonded"]
+
+# Single-structure features added after the first models (README candidates).
+NEW_ROSETTA = ["cart_bonded", "sap", "chain_break", "gap_distance"]
+
+# Neighborhood context: errors come in contiguous stretches, so each residue
+# also sees the average of these features around it, along the chain (±k
+# residues) and in space (CA within SPATIAL_RADIUS Å).
+CONTEXT_FEATURES = [
+    "fa_atr", "fa_elec", "fa_rep", "fa_sol", "fa_dun", "rama_prepro",
+    "sasa_hydrophobic", "sasa_polar", "sc_neighbors", "hbond_lr_bb", "hbond_count",
+    "packstat", "buried_unsat", "ss_E", "ss_H", "cart_bonded", "sap",
+]  # fmt: skip
+SEQ_WINDOWS = [2, 5]
+SPATIAL_RADIUS = 10.0
+SPATIAL_SUFFIX = f"_sp{SPATIAL_RADIUS:g}"
+CA_NEIGHBORS = f"ca_neighbors{SPATIAL_SUFFIX}"  # residues with CA within SPATIAL_RADIUS
 
 # Deliberately conservative (shallow trees, large leaves): residues within a
 # protein are correlated, so ~23k rows carry far less than 23k rows' worth of
@@ -56,18 +78,23 @@ SCORING = {
 
 def make_features(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Model inputs: drop ids, targets and redundant columns; angles become sin/cos.
+    Model inputs: drop ids, coordinates, targets and redundant columns; log1p
+    LOG_FEATURES; angles become sin/cos; add neighborhood context
+    (`context_features`).
 
-    Every numeric residue feature is z-scored within its starting model, using
-    that model's own features only (no targets, so nothing leaks across folds):
-    0 where the protein's SD is 0, clipped to ±Z_CLIP. The whole-structure
-    `struct_*` columns are kept as-is but are not model inputs (`model_columns`).
+    Every numeric residue feature, context included, is z-scored within its
+    starting model, using that model's own features only (no targets, so
+    nothing leaks across folds): 0 where the protein's SD is 0, clipped to
+    ±Z_CLIP. The whole-structure `struct_*` columns are kept as-is but are not
+    model inputs (`model_columns`).
     """
-    X = df.drop(columns=ID_COLUMNS + TARGETS + DROPPED)
+    X = df.drop(columns=ID_COLUMNS + COORD_COLUMNS + TARGETS + DROPPED)
+    X[LOG_FEATURES] = np.log1p(X[LOG_FEATURES])
     for angle in ANGLES:
         radians = np.deg2rad(X.pop(angle))
         X[f"sin_{angle}"] = np.sin(radians)
         X[f"cos_{angle}"] = np.cos(radians)
+    X = pd.concat([X, context_features(df, X)], axis=1)
 
     residue = residue_numeric(X)
     by_protein = X[residue].groupby(df[PROTEIN])
@@ -75,6 +102,64 @@ def make_features(df: pd.DataFrame) -> pd.DataFrame:
     z = (X[residue] - by_protein.transform("mean")) / sd.where(sd > 0)
     X[residue] = z.fillna(0).clip(-Z_CLIP, Z_CLIP)
     return X
+
+
+def context_features(df: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
+    """
+    Neighborhood means of CONTEXT_FEATURES (as they are in `X`, before z-scoring):
+
+    - `{f}_seq{k}`: centred rolling mean over ±k rows (each k in SEQ_WINDOWS)
+      within one chain of one starting model, in residue order, shrinking at
+      chain ends;
+    - `{f}_sp10`: mean over the residues whose CA is within SPATIAL_RADIUS Å,
+      the residue itself included;
+    - `ca_neighbors_sp10`: how many such residues there are (a burial measure).
+
+    Rows exist only for residues matched to the experimental structure, so
+    neighborhoods skip a starting model's few unmatched residues, and a
+    sequence window can reach across a gap.
+    """
+    values = X[CONTEXT_FEATURES]
+    out = {}
+    chains = values.groupby([df[PROTEIN], df["chain"]], sort=False)
+    for k in SEQ_WINDOWS:
+        smoothed = chains.transform(
+            lambda c, k=k: c.rolling(2 * k + 1, center=True, min_periods=1).mean()
+        )
+        out.update({f"{f}_seq{k}": smoothed[f] for f in CONTEXT_FEATURES})
+
+    spatial = pd.DataFrame(np.nan, index=X.index, columns=CONTEXT_FEATURES)
+    neighbors = pd.Series(np.nan, index=X.index)
+    for rows in df.groupby(PROTEIN, sort=False).indices.values():
+        ca = df[COORD_COLUMNS].to_numpy()[rows]
+        within = cKDTree(ca).query_ball_point(ca, SPATIAL_RADIUS)
+        counts = np.array([len(w) for w in within])
+        adjacency = csr_matrix(
+            (np.ones(counts.sum()), np.concatenate(within), np.r_[0, np.cumsum(counts)]),
+            shape=(len(rows), len(rows)),
+        )
+        spatial.iloc[rows] = adjacency @ values.to_numpy()[rows] / counts[:, None]
+        neighbors.iloc[rows] = counts
+    out.update({f"{f}{SPATIAL_SUFFIX}": spatial[f] for f in CONTEXT_FEATURES})
+    out[CA_NEIGHBORS] = neighbors
+    return pd.DataFrame(out, index=X.index)
+
+
+def feature_sets(columns: list[str]) -> dict[str, list[str]]:
+    """
+    Nested subsets of the model columns for ablation: the original features,
+    + the NEW_ROSETTA features, + sequence context, + spatial context (all).
+    """
+    sequence = [c for c in columns if any(c.endswith(f"_seq{k}") for k in SEQ_WINDOWS)]
+    spatial = [c for c in columns if c.endswith(SPATIAL_SUFFIX)]
+    added = [NEW_ROSETTA, sequence, spatial]
+    names = ["+ new Rosetta", "+ sequence context", "+ spatial context"]
+    excluded = set().union(*added)
+    sets = {"original": [c for c in columns if c not in excluded]}
+    for name, group in zip(names, added):
+        excluded -= set(group)
+        sets[name] = [c for c in columns if c not in excluded]  # keeps `columns` order
+    return sets
 
 
 def residue_numeric(X: pd.DataFrame) -> list[str]:

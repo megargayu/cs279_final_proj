@@ -4,7 +4,9 @@ The residue dataset: one row per residue of a CASP refinement starting model.
 Inputs are the starting model's own single-structure Rosetta metrics
 (`eval_metrics.py`); whole-structure metrics are broadcast onto every residue
 with a `struct_` prefix. Targets are that residue's error vs. the experimental
-structure (`sim_metrics.py`).
+structure (`sim_metrics.py`). Each row also carries the residue's CA
+coordinates in the starting model (`COORD_COLUMNS`), for spatial-neighborhood
+features; they are not model inputs.
 
 Computing the Rosetta metrics is slow, so each round's rows are cached to
 `data/casp<NN>/residue_dataset.csv`. Delete a round's file to rebuild it, or
@@ -15,11 +17,17 @@ import pandas as pd
 
 from casp_download import base_target
 from data_loaders import ALL_CASP, CASPRefinement
-from eval_metrics import residue_metrics, structure_metrics
+from eval_metrics import (
+    protein_residues,
+    residue_key,
+    residue_metrics,
+    structure_metrics,
+)
 from sim_metrics import residue_lddt, residue_rmsd
 
 TARGETS = ["ca_rmsd", "lddt"]
 ID_COLUMNS = ["casp_round", "target_id", "group", "chain", "resnum", "icode"]
+COORD_COLUMNS = ["ca_x", "ca_y", "ca_z"]  # Å, starting model
 
 
 def build_rows(loader: CASPRefinement, id: str) -> list[dict]:
@@ -31,6 +39,10 @@ def build_rows(loader: CASPRefinement, id: str) -> list[dict]:
     struct = {f"struct_{k}": v for k, v in structure_metrics(start).items()}
     rmsd = residue_rmsd(start, exp)
     lddt = residue_lddt(start, exp)
+    ca = {
+        residue_key(start, i): dict(zip(COORD_COLUMNS, start.residue(i).xyz("CA")))
+        for i in protein_residues(start)
+    }
 
     rows = []
     for key in sorted(features.keys() & rmsd.keys() & lddt.keys()):
@@ -41,6 +53,7 @@ def build_rows(loader: CASPRefinement, id: str) -> list[dict]:
                 "chain": chain,
                 "resnum": resnum,
                 "icode": icode.strip(),
+                **ca[key],
                 **features[key],
                 **struct,
                 **rmsd[key],

@@ -8,10 +8,14 @@ Metrics are calculated per residue (see `residue_metrics`).
 import ast
 
 import pyrosetta
+from pyrosetta.rosetta.core.pack.guidance_scoreterms.sap import (
+    PerResidueSapScoreMetric,
+    SapScoreMetric,
+)
 from pyrosetta.rosetta.core.pose import Pose
 from pyrosetta.rosetta.core.pose.metrics import CalculatorFactory
 from pyrosetta.rosetta.core.pose.metrics.simple_calculators import SasaCalculatorLegacy
-from pyrosetta.rosetta.core.scoring import ScoreFunction, packstat
+from pyrosetta.rosetta.core.scoring import ScoreFunction, ScoreType, packstat
 from pyrosetta.rosetta.core.scoring.sasa import SasaMethodHPMode
 from pyrosetta.rosetta.core.select.residue_selector import LayerSelector
 from pyrosetta.rosetta.core.simple_metrics.metrics import (
@@ -42,6 +46,12 @@ BUR_UNSAT_CALC = "eval_metrics_bur_unsat"
 # The global RNG is reseeded before each packstat call so results are repeatable.
 PACKSTAT_OVERSAMPLE = 5
 PACKSTAT_SEED = 1111
+
+# A C(i)-N(i+1) distance above this (ideal 1.33 Å) means missing residues, not
+# a strained bond. Rosetta's ChainBreak filter (tolerance 0.13 Å) also counts
+# strained bonds, which `cart_bonded` already measures.
+CHAIN_BREAK_DISTANCE = 2.0
+GAP_DISTANCE_CAP = 10  # residues; beyond this a gap or chain end is "far"
 
 
 def residue_key(pose: Pose, i: int) -> ResidueKey:
@@ -80,6 +90,9 @@ def residue_metrics(
         _buried_unsat_metrics(pose, residues),
         _dssp_metrics(pose, residues),
         _backbone_metrics(pose, residues),
+        _cart_bonded_metrics(pose, residues),
+        _sap_metrics(pose, residues),
+        _chain_break_metrics(pose, residues),
     ]
     return {
         residue_key(pose, i): {k: v for group in groups for k, v in group[i].items()}
@@ -117,6 +130,7 @@ def structure_metrics(
         "frac_H": ss.count("H") / n,
         "frac_E": ss.count("E") / n,
         "frac_L": ss.count("L") / n,
+        "sap": SapScoreMetric().calculate(pose),
     }
 
 
@@ -260,5 +274,76 @@ def _backbone_metrics(pose: Pose, residues: list[int]) -> dict[int, Metrics]:
             "psi": pose.psi(i),
             "omega_angle": pose.omega(i),
         }
+        for i in residues
+    }
+
+
+def _cart_bonded_metrics(pose: Pose, residues: list[int]) -> dict[int, Metrics]:
+    """
+    Bond-length, bond-angle and torsion strain (`cart_bonded`, REU at weight 1).
+    Not in ref2015, so it's scored with its own one-term score function on a
+    separate clone, leaving the ref2015 energies on `pose` untouched.
+    """
+    cart = ScoreFunction()
+    cart.set_weight(ScoreType.cart_bonded, 1.0)
+    values = dict(_energy(cart, ScoreType.cart_bonded).calculate(pose.clone()))
+    return {i: {"cart_bonded": values[i]} for i in residues}
+
+
+def _sap_metrics(pose: Pose, residues: list[int]) -> dict[int, Metrics]:
+    """
+    Per-residue SAP (spatial aggregation propensity): exposed hydrophobic
+    surface weighted by the hydrophobicity of the residues around it, i.e.
+    surface hydrophobic patches rather than single exposed residues.
+    """
+    values = dict(PerResidueSapScoreMetric().calculate(pose))
+    return {i: {"sap": values[i]} for i in residues}
+
+
+def _chain_break_metrics(pose: Pose, residues: list[int]) -> dict[int, Metrics]:
+    """
+    Gaps in the backbone (missing residues). `chain_break` is 1 for a residue
+    whose peptide bond to the previous or next residue is broken: a C-N
+    distance above CHAIN_BREAK_DISTANCE or a jump in PDB numbering.
+    `gap_distance` counts residues to the nearest gap or chain end, capped at
+    GAP_DISTANCE_CAP.
+    """
+    info = pose.pdb_info()
+
+    def bonded(i: int, j: int) -> bool:  # consecutive protein residues i, j
+        return (
+            info.chain(i) == info.chain(j)
+            and info.number(j) - info.number(i) <= 1
+            and pose.residue(i).xyz("C").distance(pose.residue(j).xyz("N"))
+            <= CHAIN_BREAK_DISTANCE
+        )
+
+    # Residues ending a continuous segment: before a gap, a chain end or the last residue.
+    ends_before = {
+        i: idx == len(residues) - 1 or not bonded(i, residues[idx + 1])
+        for idx, i in enumerate(residues)
+    }
+    ends_after = {
+        i: idx == 0 or not bonded(residues[idx - 1], i) for idx, i in enumerate(residues)
+    }
+    is_break = {
+        i: (ends_before[i] and idx < len(residues) - 1 and info.chain(i) == info.chain(residues[idx + 1]))
+        or (ends_after[i] and idx > 0 and info.chain(i) == info.chain(residues[idx - 1]))
+        for idx, i in enumerate(residues)
+    }
+
+    # Distance (in residues) to the nearest segment end, by a forward and a backward pass.
+    distance = {}
+    run = GAP_DISTANCE_CAP
+    for i in residues:
+        run = 0 if ends_after[i] else min(run + 1, GAP_DISTANCE_CAP)
+        distance[i] = run
+    run = GAP_DISTANCE_CAP
+    for i in reversed(residues):
+        run = 0 if ends_before[i] else min(run + 1, GAP_DISTANCE_CAP)
+        distance[i] = min(distance[i], run)
+
+    return {
+        i: {"chain_break": float(is_break[i]), "gap_distance": float(distance[i])}
         for i in residues
     }
