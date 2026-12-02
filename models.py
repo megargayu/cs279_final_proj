@@ -1,23 +1,20 @@
 """
 Features and models for predicting per-residue error from the residue dataset
 (`dataset.py`): sequence- and space-neighborhood context, protein-relative
-(z-scored) features and targets, the standardized ElasticNetCV pipeline, a
-grouped-grid-searched LightGBM model, grouped cross-validation helpers, and
-out-of-fold attributions (SHAP for the trees, exact linear contributions for
-the elastic net).
+(z-scored) features and targets, the standardized ElasticNetCV pipeline,
+grouped cross-validation helpers, and out-of-fold linear attributions for the
+elastic net.
 """
 
 import numpy as np
 import pandas as pd
-import shap
 import sklearn
-from lightgbm import LGBMRegressor
 from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 from scipy.stats import spearmanr
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import ElasticNetCV
-from sklearn.model_selection import GridSearchCV, GroupKFold, cross_validate
+from sklearn.model_selection import GroupKFold, cross_validate
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
@@ -38,7 +35,7 @@ PROTEIN = "target_id"  # one starting model: the unit targets are relative to an
 L1_RATIOS = [0.1, 0.5, 0.7, 0.9, 0.95, 1.0]  # sklearn's advice: weight the grid toward lasso
 INNER_FOLDS = 5
 Z_CLIP = 5  # features that barely vary within a protein (omega, fa_rep) otherwise reach |z| ≈ 20
-AA_CATEGORIES = list("ACDEFGHIKLMNPQRSTVWY")  # fixed, so every fold encodes `aa` the same way
+AA_CATEGORIES = list("ACDEFGHIKLMNPQRSTVWY")  # the 20 amino acids, in a fixed order
 # log1p before anything else: ≥ 0, and reaches ~10⁵ REU across chain gaps,
 # which would otherwise inflate its protein's SD and flatten every other z.
 LOG_FEATURES = ["cart_bonded"]
@@ -58,16 +55,6 @@ SEQ_WINDOWS = [2, 5]
 SPATIAL_RADIUS = 10.0
 SPATIAL_SUFFIX = f"_sp{SPATIAL_RADIUS:g}"
 CA_NEIGHBORS = f"ca_neighbors{SPATIAL_SUFFIX}"  # residues with CA within SPATIAL_RADIUS
-
-# Deliberately conservative (shallow trees, large leaves): residues within a
-# protein are correlated, so ~23k rows carry far less than 23k rows' worth of
-# independent information. A wider scan (4–15 leaves, 100–800 samples per leaf,
-# 50–400 trees) peaked inside this box for both targets, on a flat surface.
-GBDT_GRID = {
-    "num_leaves": [4, 7, 15],
-    "min_child_samples": [200, 400, 800],
-    "n_estimators": [100, 200, 400],
-}
 
 SCORING = {
     "R²": "r2",
@@ -258,65 +245,12 @@ def fold_coefficients(estimators) -> pd.DataFrame:
     )
 
 
-def gbdt_features(X: pd.DataFrame) -> pd.DataFrame:
-    """`X` with `aa` as a pandas categorical, which LightGBM splits on natively (one feature, not 19 one-hots)."""
-    X = X.copy()
-    X["aa"] = pd.Categorical(X["aa"], categories=AA_CATEGORIES)
-    return X
-
-
-def make_gbdt() -> GridSearchCV:
-    """
-    LightGBM picked from GBDT_GRID by GroupKFold on the `groups` passed to fit
-    (route them with `params`), so the settings are chosen on held-out proteins.
-
-    One LightGBM thread per fit (on ~23k rows, more threads are slower) and the
-    grid points run in parallel instead.
-    """
-    gbdt = LGBMRegressor(
-        learning_rate=0.05,
-        subsample=0.8,
-        subsample_freq=1,
-        colsample_bytree=0.8,
-        reg_lambda=1.0,
-        random_state=0,
-        n_jobs=1,
-        verbose=-1,
-    )
-    return GridSearchCV(gbdt, GBDT_GRID, cv=GroupKFold(INNER_FOLDS), scoring="r2", n_jobs=-1)
-
-
-def oof_shap(estimators, X: pd.DataFrame, splits) -> shap.Explanation:
-    """
-    Out-of-fold SHAP values: each fold's tuned LightGBM explains its own test
-    rows, so every residue is explained by a model that never saw its protein.
-
-    Rows follow `X`. `data` holds `aa` as category codes (so plots can colour by
-    it) and `display_data` the letters. Values plus `base_values` sum to the
-    out-of-fold prediction.
-    """
-    values = np.full(X.shape, np.nan)
-    base = np.full(len(X), np.nan)
-    for search, (_, test) in zip(estimators, splits):
-        explained = shap.TreeExplainer(search.best_estimator_)(X.iloc[test])
-        values[test] = explained.values
-        base[test] = explained.base_values
-    codes = X.assign(aa=X["aa"].cat.codes).astype(float)
-    return shap.Explanation(
-        values=values,
-        base_values=base,
-        data=codes.to_numpy(),
-        display_data=X.astype(object).to_numpy(),
-        feature_names=list(X.columns),
-    )
-
-
 def linear_contributions(estimators, X: pd.DataFrame, splits) -> tuple[pd.DataFrame, pd.Series]:
     """
     Out-of-fold elastic-net contributions, coef × (x − training-fold mean) on the
     preprocessed features: exact SHAP values of a linear model with the training
     data as background. The `aa_*` one-hot columns are summed into one `aa`
-    column, to line up with the GBDT's single `aa` feature.
+    column, so the amino acid gets a single attribution.
 
     Returns (contributions, base); their row sum plus base is the prediction.
     """

@@ -1,5 +1,4 @@
-from eval_metrics import ResidueKey, Metrics
-
+from eval_metrics import Metrics, ResidueKey
 
 NON_NUMERIC_METRICS = {"aa", "layer", "dssp"}
 ANGLE_METRICS = {"phi", "psi", "omega_angle"}  # degrees, periodic

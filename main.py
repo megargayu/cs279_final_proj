@@ -2,7 +2,7 @@ from pathlib import Path
 from random import choice
 
 from data_loaders import CASP14
-from eval_metrics import Metrics, ResidueKey, residue_metrics
+from eval_metrics import residue_metrics
 from plots import create_metric_heatmap
 from sim_metrics import ca_rmsd, lddt, residue_lddt, residue_rmsd
 from utils import metric_differences
