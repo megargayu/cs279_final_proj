@@ -56,6 +56,9 @@ SPATIAL_RADIUS = 10.0
 SPATIAL_SUFFIX = f"_sp{SPATIAL_RADIUS:g}"
 CA_NEIGHBORS = f"ca_neighbors{SPATIAL_SUFFIX}"  # residues with CA within SPATIAL_RADIUS
 
+STRUCT_PREFIX = "struct_"  # whole-structure metrics, broadcast onto every residue
+INTERACTION = "_x_"  # `{f}_x_{struct}`: a residue feature times a whole-structure one
+
 SCORING = {
     "R²": "r2",
     "MAE": "neg_mean_absolute_error",
@@ -149,9 +152,51 @@ def feature_sets(columns: list[str]) -> dict[str, list[str]]:
     return sets
 
 
+def structure_interactions(df: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
+    """
+    `{f}_x_{struct}` = z(f) × standardized struct, for each of CONTEXT_FEATURES
+    (their within-protein z-scores, as `make_features` leaves them in `X`) and
+    each `struct_*` column. These let the protein's overall state change how
+    much a residue feature counts, the only way whole-structure metrics can
+    change a linear model's ranking within a protein.
+
+    Each struct value is first standardized across starting models (one value
+    per model, so large proteins don't count more); otherwise a product like
+    `fa_rep × struct_n_residues` is nearly a rescaled `fa_rep`. Only features
+    are used, no targets, so nothing leaks across folds.
+    """
+    struct = [c for c in X.columns if c.startswith(STRUCT_PREFIX)]
+    per_model = X[struct].groupby(df[PROTEIN]).first()
+    scaled = (X[struct] - per_model.mean()) / per_model.std()
+    return pd.DataFrame(
+        {
+            f"{f}{INTERACTION}{s}": X[f] * scaled[s]
+            for f in CONTEXT_FEATURES
+            for s in struct
+        },
+        index=X.index,
+    )
+
+
+def structure_sets(columns: list[str], X: pd.DataFrame) -> dict[str, list[str]]:
+    """
+    The full model columns plus whole-structure information, for ablation:
+    `struct_*` alone, their interactions with CONTEXT_FEATURES alone
+    (`structure_interactions`, which `X` must already hold), and both.
+    """
+    struct = [c for c in X.columns if c.startswith(STRUCT_PREFIX)]
+    interactions = [c for c in X.columns if INTERACTION in c]
+    return {
+        "full": columns,
+        "+ struct_*": columns + struct,
+        "+ struct_* × context": columns + interactions,
+        "+ both": columns + struct + interactions,
+    }
+
+
 def residue_numeric(X: pd.DataFrame) -> list[str]:
     """Numeric per-residue features: not categorical and not whole-structure `struct_*`."""
-    return [c for c in X.columns if c not in CATEGORICAL and not c.startswith("struct_")]
+    return [c for c in X.columns if c not in CATEGORICAL and not c.startswith(STRUCT_PREFIX)]
 
 
 def model_columns(X: pd.DataFrame) -> list[str]:
