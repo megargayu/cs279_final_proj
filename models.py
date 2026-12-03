@@ -32,7 +32,14 @@ assert set(ANGLES) == ANGLE_METRICS
 CATEGORICAL = ["aa"]
 LOG_TARGETS = {"ca_rmsd"}  # log1p before standardizing within the protein
 PROTEIN = "target_id"  # one starting model: the unit targets are relative to and ρ is scored in
-L1_RATIOS = [0.1, 0.5, 0.7, 0.9, 0.95, 1.0]  # sklearn's advice: weight the grid toward lasso
+L1_RATIOS = [
+    0.1,
+    0.5,
+    0.7,
+    0.9,
+    0.95,
+    1.0,
+]  # sklearn's advice: weight the grid toward lasso
 INNER_FOLDS = 5
 Z_CLIP = 5  # features that barely vary within a protein (omega, fa_rep) otherwise reach |z| ≈ 20
 AA_CATEGORIES = list("ACDEFGHIKLMNPQRSTVWY")  # the 20 amino acids, in a fixed order
@@ -125,7 +132,11 @@ def context_features(df: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
         within = cKDTree(ca).query_ball_point(ca, SPATIAL_RADIUS)
         counts = np.array([len(w) for w in within])
         adjacency = csr_matrix(
-            (np.ones(counts.sum()), np.concatenate(within), np.r_[0, np.cumsum(counts)]),
+            (
+                np.ones(counts.sum()),
+                np.concatenate(within),
+                np.r_[0, np.cumsum(counts)],
+            ),
             shape=(len(rows), len(rows)),
         )
         spatial.iloc[rows] = adjacency @ values.to_numpy()[rows] / counts[:, None]
@@ -196,7 +207,9 @@ def structure_sets(columns: list[str], X: pd.DataFrame) -> dict[str, list[str]]:
 
 def residue_numeric(X: pd.DataFrame) -> list[str]:
     """Numeric per-residue features: not categorical and not whole-structure `struct_*`."""
-    return [c for c in X.columns if c not in CATEGORICAL and not c.startswith(STRUCT_PREFIX)]
+    return [
+        c for c in X.columns if c not in CATEGORICAL and not c.startswith(STRUCT_PREFIX)
+    ]
 
 
 def model_columns(X: pd.DataFrame) -> list[str]:
@@ -217,7 +230,9 @@ def relative_target(df: pd.DataFrame, target: str) -> pd.Series:
     if target in LOG_TARGETS:
         y = np.log1p(y)
     by_protein = y.groupby(df[PROTEIN])
-    return ((y - by_protein.transform("mean")) / by_protein.transform("std")).rename(target)
+    return ((y - by_protein.transform("mean")) / by_protein.transform("std")).rename(
+        target
+    )
 
 
 def make_model(columns: list[str]) -> Pipeline:
@@ -231,7 +246,12 @@ def make_model(columns: list[str]) -> Pipeline:
             ("numeric", StandardScaler(), numeric),
             (
                 "aa",
-                OneHotEncoder(drop="first", handle_unknown="ignore", sparse_output=False),
+                OneHotEncoder(
+                    drop="first",
+                    handle_unknown="ignore",
+                    sparse_output=False,
+                    categories=[AA_CATEGORIES],
+                ),
                 CATEGORICAL,
             ),
         ],
@@ -243,7 +263,9 @@ def make_model(columns: list[str]) -> Pipeline:
     return Pipeline([("preprocess", preprocess), ("regression", regression)])
 
 
-def evaluate(model, X: pd.DataFrame, y: pd.Series, groups: pd.Series, splits, params=None):
+def evaluate(
+    model, X: pd.DataFrame, y: pd.Series, groups: pd.Series, splits, params=None
+):
     """
     Scores (mean ± SD over folds), fold estimators and out-of-fold predictions.
 
@@ -269,7 +291,9 @@ def evaluate(model, X: pd.DataFrame, y: pd.Series, groups: pd.Series, splits, pa
     return row, scores["estimator"], predictions
 
 
-def per_protein_spearman(y: pd.Series, predicted: pd.Series, proteins: pd.Series) -> pd.Series:
+def per_protein_spearman(
+    y: pd.Series, predicted: pd.Series, proteins: pd.Series
+) -> pd.Series:
     """Spearman ρ between true and predicted error within each protein."""
     frame = pd.DataFrame({"y": y, "predicted": predicted, "protein": proteins})
     return frame.groupby("protein").apply(
@@ -290,7 +314,9 @@ def fold_coefficients(estimators) -> pd.DataFrame:
     )
 
 
-def linear_contributions(estimators, X: pd.DataFrame, splits) -> tuple[pd.DataFrame, pd.Series]:
+def linear_contributions(
+    estimators, X: pd.DataFrame, splits
+) -> tuple[pd.DataFrame, pd.Series]:
     """
     Out-of-fold elastic-net contributions, coef × (x − training-fold mean) on the
     preprocessed features: exact SHAP values of a linear model with the training
@@ -301,7 +327,10 @@ def linear_contributions(estimators, X: pd.DataFrame, splits) -> tuple[pd.DataFr
     """
     contributions, base = [], pd.Series(np.nan, index=X.index)
     for pipeline, (train, test) in zip(estimators, splits):
-        preprocess, regression = pipeline.named_steps["preprocess"], pipeline.named_steps["regression"]
+        preprocess, regression = (
+            pipeline.named_steps["preprocess"],
+            pipeline.named_steps["regression"],
+        )
         background = preprocess.transform(X.iloc[train]).mean(axis=0)
         fold = pd.DataFrame(
             (preprocess.transform(X.iloc[test]) - background) * regression.coef_,
