@@ -148,13 +148,13 @@ def context_features(df: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
 
 def feature_sets(columns: list[str]) -> dict[str, list[str]]:
     """
-    Nested subsets of the model columns for ablation: the original features,
-    + the NEW_ROSETTA features, + sequence context, + spatial context (all).
+    Nested subsets of the model columns for ablation: the original per-residue
+    features (NEW_ROSETTA included), + sequence context, + spatial context (all).
     """
     sequence = [c for c in columns if any(c.endswith(f"_seq{k}") for k in SEQ_WINDOWS)]
     spatial = [c for c in columns if c.endswith(SPATIAL_SUFFIX)]
-    added = [NEW_ROSETTA, sequence, spatial]
-    names = ["+ new Rosetta", "+ sequence context", "+ spatial context"]
+    added = [sequence, spatial]
+    names = ["+ sequence context", "+ spatial context"]
     excluded = set().union(*added)
     sets = {"original": [c for c in columns if c not in excluded]}
     for name, group in zip(names, added):
