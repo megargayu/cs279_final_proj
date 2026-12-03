@@ -15,3 +15,7 @@ wheels/
 # Data files
 data/**/*.pdb
 data/**/*.csv
+
+# Figure outputs
+figures.pdf
+figures.svg
