@@ -17,5 +17,9 @@ data/**/*.pdb
 data/**/*.csv
 
 # Figure outputs
-figure_*.pdf
 figure_*.svg
+figure_*.pdf
+
+# Tex outputs
+main.*
+!main.tex
