@@ -11,12 +11,12 @@ import pandas as pd
 import seaborn as sns
 from matplotlib.colors import LinearSegmentedColormap
 
+from error_colors import ERROR_COLORS
 from eval_metrics import ResidueKey
 
-# Blue (negative) -> neutral gray (no difference) -> red (positive).
-DIFF_CMAP = LinearSegmentedColormap.from_list(
-    "metric_diff", ["#257de0", "#efefef", "#ec4647"]
-)
+# Blue (negative / best) -> neutral gray -> red (positive / worst); PyMOL renders
+# (pymol_errors.py) use the same stops.
+DIFF_CMAP = LinearSegmentedColormap.from_list("metric_diff", ERROR_COLORS)
 
 
 def _residue_label(resid: ResidueKey, multi_chain: bool) -> str:
@@ -386,6 +386,160 @@ def plot_importance(
             _feature_bars(ax, target, importance[target].nlargest(top_n).iloc[::-1])
             ax.set_xlabel("Mean |attribution| (target SD)")
         _save_panel(fig, path, pad=1.2)
+    return fig
+
+
+def plot_residue_profile(
+    resnums: np.ndarray,
+    true: dict[str, pd.Series],
+    predicted: dict[str, pd.Series],
+    marks: dict[str, int],
+    path: Path,
+    size_cm: tuple[float, float] = (16.97, 4.4),
+) -> plt.Figure:
+    """
+    True and predicted target (z within protein) along one single-chain starting
+    model, one row per target, with x = PDB residue number. Lines break where the
+    numbering jumps (missing residues). `marks` maps a label to a residue number
+    to mark with a dotted line. Saved as `path` (.svg and .png) and returned.
+    """
+    resnums = np.asarray(resnums)
+    gap = np.flatnonzero(np.diff(resnums) != 1) + 1  # first residue after each gap
+
+    def broken(values):  # NaN between gaps so the lines don't bridge them
+        return np.insert(resnums.astype(float), gap, np.nan), np.insert(
+            np.asarray(values, dtype=float), gap, np.nan
+        )
+
+    with _panel_style():
+        fig, axes = plt.subplots(len(true), 1, figsize=_inches(size_cm), sharex=True)
+        for ax, target in zip(axes, true):
+            _, edge = TARGET_COLORS[target]
+            ax.plot(*broken(true[target]), color="#888888", linewidth=0.9, label="true")
+            ax.plot(*broken(predicted[target]), color=edge, linewidth=1.2, label="predicted")
+            ax.axhline(0, color="#bbbbbb", linewidth=0.4)
+            for x in marks.values():
+                ax.axvline(x, color="#555555", linewidth=0.6, linestyle=":")
+            ax.set_ylabel(f"{TARGET_NAMES[target]} (z)")
+            ax.grid(axis="y", alpha=0.3, linewidth=0.4)
+            ax.tick_params(length=2, width=0.6)
+        for label, x in marks.items():
+            axes[0].annotate(
+                label,
+                (x, 1),
+                xycoords=("data", "axes fraction"),
+                xytext=(0, 1),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=7,
+                color="#444444",
+            )
+        axes[0].legend(
+            loc="upper left", bbox_to_anchor=(0, 1.32), ncols=2, frameon=False, fontsize=7
+        )
+        axes[-1].set_xlim(resnums.min() - 1, resnums.max() + 1)
+        axes[-1].set_xlabel("Residue number")
+        _save_panel(fig, path)
+    return fig
+
+
+def plot_residue_attributions(
+    contributions: dict[str, pd.DataFrame],
+    base: dict[str, pd.Series],
+    features: pd.DataFrame,
+    picks: dict[str, int],
+    path: Path,
+    n_shown: int = 10,
+    size_cm: tuple[float, float] = (16.97, 8.4),
+) -> plt.Figure:
+    """
+    Attribution bars for a few residues, one row per target and one column per
+    residue: the `n_shown` largest |attributions| plus the rest summed, each
+    labelled with the feature's (z-scored) value from `features`.
+
+    `contributions` and `base` are `models.linear_contributions` output per
+    target; `picks` maps a column title to a row label of them. Saved as `path`
+    (.svg and .png) and returned.
+    """
+    with _panel_style():
+        fig, axes = plt.subplots(
+            len(contributions), len(picks), figsize=_inches(size_cm), squeeze=False
+        )
+        for row, target in zip(axes, contributions):
+            fill, edge = TARGET_COLORS[target]
+            for ax, (title, index) in zip(row, picks.items()):
+                values = contributions[target].loc[index]
+                shown = values.abs().nlargest(n_shown).index
+                rest = values.drop(shown)
+                labels = [
+                    f"aa = {features.at[index, 'aa']}"
+                    if f == "aa"
+                    else f"{f} = {features.at[index, f]:+.2f}"
+                    for f in shown
+                ]
+                bars = pd.Series(
+                    [*values[shown], rest.sum()],
+                    index=[*labels, f"{len(rest)} other features"],
+                ).iloc[::-1]  # largest at the top, "other" at the bottom
+                ax.barh(
+                    bars.index,
+                    bars,
+                    height=0.65,
+                    color=["#d9d9d9"] + [fill] * n_shown,
+                    edgecolor=["#aaaaaa"] + [edge] * n_shown,
+                    linewidth=0.5,
+                )
+                ax.axvline(0, color="#888888", linewidth=0.6)
+                ax.set_ylim(-0.6, len(bars) - 0.4)
+                z = round(base[target].loc[index] + values.sum(), 2) + 0.0  # no "-0.00"
+                ax.set_title(
+                    f"{TARGET_NAMES[target]}, {title}\npredicted z = {z:+.2f}",
+                    fontsize=7.5,
+                )
+                ax.grid(axis="x", alpha=0.3, linewidth=0.4)
+                ax.tick_params(axis="y", labelsize=7, length=0)
+                ax.tick_params(axis="x", length=2, width=0.6)
+        for ax in axes[-1]:
+            ax.set_xlabel("Attribution (z)")
+        _save_panel(fig, path, pad=1.2)
+    return fig
+
+
+def plot_structure_errors(
+    images: dict[tuple[str, str], Path],
+    path: Path,
+    size_cm: tuple[float, float] = (16.97, 4.6),
+) -> plt.Figure:
+    """
+    PyMOL renders (`pymol_errors.render_errors`) side by side, keyed by (target,
+    source), above a colorbar of the percentile-rank gradient. All renders share
+    one view, so they are cropped to the union of their non-transparent pixels.
+    Saved as `path` (.svg and .png) and returned.
+    """
+    pictures = [plt.imread(p) for p in images.values()]
+    opaque = np.any([pic[..., 3] > 0 for pic in pictures], axis=0)
+    rows, cols = np.flatnonzero(opaque.any(axis=1)), np.flatnonzero(opaque.any(axis=0))
+    crop = np.s_[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1]
+    with _panel_style():
+        fig = plt.figure(figsize=_inches(size_cm))
+        grid = fig.add_gridspec(2, len(images), height_ratios=[1, 0.05], hspace=0.25)
+        for i, ((target, source), pic) in enumerate(zip(images, pictures)):
+            ax = fig.add_subplot(grid[0, i])
+            ax.imshow(pic[crop], interpolation="lanczos")
+            ax.set_axis_off()
+            ax.set_title(f"{TARGET_NAMES[target]}, {source}", fontsize=8)
+        cax = fig.add_subplot(grid[1, 1:-1])
+        bar = fig.colorbar(
+            plt.cm.ScalarMappable(cmap=DIFF_CMAP), cax=cax, orientation="horizontal"
+        )
+        bar.set_ticks([0, 0.5, 1], labels=["best", "median", "worst"])
+        bar.set_label("Percentile rank within protein", fontsize=7)
+        bar.outline.set_linewidth(0.5)
+        cax.tick_params(length=2, width=0.6, labelsize=7)
+        fig.subplots_adjust(left=0.01, right=0.99, top=0.9, bottom=0.2, wspace=0.05)
+        for suffix in (".svg", ".png"):
+            fig.savefig(path.with_suffix(suffix), dpi=300, transparent=True)
     return fig
 
 
