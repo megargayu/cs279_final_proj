@@ -2,6 +2,7 @@
 Plots of per-residue metrics, e.g. how starting and experimental structures differ.
 """
 
+import textwrap
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -124,8 +125,44 @@ def create_metric_heatmap(
     plt.show()
 
 
-# Colors of the RMSD and lDDT target boxes in figures.odp.
+# Colors of the RMSD and lDDT target boxes in figures.odp: (fill, edge).
 TARGET_COLORS = {"ca_rmsd": ("#b3cac7", "#81aca6"), "lddt": ("#81aca6", "#4f7c76")}
+TARGET_NAMES = {"ca_rmsd": "Cα RMSD", "lddt": "lDDT"}
+
+# matplotlib settings shared by every figures.odp panel.
+PANEL_RC = {
+    "font.family": "serif",
+    "font.serif": ["Times New Roman", "DejaVu Serif"],
+    "font.size": 8,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.edgecolor": "#555555",
+    "xtick.color": "#555555",
+    "ytick.color": "#555555",
+    "svg.fonttype": "none",  # keep text as text in the SVG
+}
+
+
+def _panel_style():
+    """Context manager with figures.odp's panel style (Times New Roman, 8 pt)."""
+    return plt.rc_context(PANEL_RC)
+
+
+def _inches(size_cm: tuple[float, float]) -> tuple[float, float]:
+    return size_cm[0] / 2.54, size_cm[1] / 2.54
+
+
+def _save_panel(fig: plt.Figure, path: Path, pad: float = 0.3) -> None:
+    """
+    Lay out `fig` tightly and save it as `path` with .svg and 300-dpi .png suffixes.
+
+    `pad` is the margin in font sizes. LibreOffice draws Times slightly wider than
+    matplotlib measures it, so text flush with the edge (long right-aligned tick
+    labels) needs a larger `pad` to avoid being clipped on the slide.
+    """
+    fig.tight_layout(pad=pad, w_pad=1.0)
+    for suffix in (".svg", ".png"):
+        fig.savefig(path.with_suffix(suffix), dpi=300, transparent=True)
 
 
 def plot_target_distributions(
@@ -140,20 +177,8 @@ def plot_target_distributions(
     RMSD has a log x-axis since it runs from ~0.1 to ~50 Å with most residues
     near 2 Å.
     """
-    with plt.rc_context(
-        {
-            "font.family": "serif",
-            "font.serif": ["Times New Roman", "DejaVu Serif"],
-            "font.size": 8,
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "axes.edgecolor": "#555555",
-            "xtick.color": "#555555",
-            "ytick.color": "#555555",
-            "svg.fonttype": "none",  # keep text as text in the SVG
-        }
-    ):
-        fig, axes = plt.subplots(1, 2, figsize=(size_cm[0] / 2.54, size_cm[1] / 2.54))
+    with _panel_style():
+        fig, axes = plt.subplots(1, 2, figsize=_inches(size_cm))
         specs = [
             ("ca_rmsd", "Cα RMSD (Å)", np.geomspace(0.05, 60, 41), "{:.1f} Å"),
             ("lddt", "lDDT", np.linspace(0, 1, 41), "{:.2f}"),
@@ -186,10 +211,182 @@ def plot_target_distributions(
             ax.set_xlabel(label)
             ax.tick_params(length=2, width=0.6)
         axes[0].set_ylabel("Residues")
-        fig.tight_layout(pad=0.3, w_pad=1.0)
-        for suffix in (".svg", ".png"):
-            fig.savefig(path.with_suffix(suffix), dpi=300, transparent=True)
+        _save_panel(fig, path)
         plt.close(fig)
+
+
+def plot_set_comparison(
+    values: pd.DataFrame,
+    path: Path,
+    connect: bool,
+    size_cm: tuple[float, float] = (10.5, 4.4),
+) -> plt.Figure:
+    """
+    Mean per-protein ρ of several feature sets, one panel per target.
+
+    `values` has one row per feature set (in plot order) and one column per target.
+    With `connect`, the points are joined in order (nested sets, e.g. adding
+    context); otherwise a dashed line marks the first set, for comparing the others
+    with it. Saved as `path` (.svg and .png) and returned for display.
+    """
+    with _panel_style():
+        fig, axes = plt.subplots(
+            1, len(values.columns), figsize=_inches(size_cm), sharey=True
+        )
+        positions = np.arange(len(values))
+        labels = [textwrap.fill(name, 11) for name in values.index]
+        for ax, target in zip(axes, values.columns):
+            fill, edge = TARGET_COLORS[target]
+            column = values[target].to_numpy()
+            if not connect:
+                ax.axhline(column[0], color="#999999", linestyle="--", linewidth=0.6)
+            ax.plot(
+                positions,
+                column,
+                color=edge,
+                linestyle="-" if connect else "none",
+                linewidth=1.2,
+                marker="o",
+                markersize=4,
+                markerfacecolor=fill,
+                markeredgecolor=edge,
+            )
+            # A rising line runs up and to the right of each point, so connected
+            # labels go to the upper left to stay clear of it.
+            for x, value in zip(positions, column):
+                ax.annotate(
+                    f"{value:.3f}",
+                    (x, value),
+                    xytext=(-3, 3) if connect else (0, 4),
+                    textcoords="offset points",
+                    ha="right" if connect else "center",
+                    va="bottom",
+                    fontsize=7,
+                    color="#444444",
+                )
+            ax.set_xticks(positions, labels, fontsize=7)
+            ax.set_xlim(-0.6 if connect else -0.4, len(values) - 0.6)
+            ax.set_title(TARGET_NAMES[target], fontsize=8)
+            ax.grid(axis="y", alpha=0.3, linewidth=0.4)
+            ax.tick_params(length=2, width=0.6)
+        axes[0].margins(y=0.25)
+        axes[0].set_ylabel("Mean per-protein ρ")
+        _save_panel(fig, path)
+    return fig
+
+
+def plot_oof_scatter(
+    y_true: dict[str, pd.Series],
+    y_pred: dict[str, pd.Series],
+    path: Path,
+    size_cm: tuple[float, float] = (10.5, 4.4),
+) -> plt.Figure:
+    """
+    True vs. out-of-fold predicted target (z within protein), one panel per target,
+    with y = x dashed and the pooled R² in the corner.
+
+    Only the points are rasterized, so the SVG stays small while text stays vector.
+    Saved as `path` (.svg and .png) and returned for display.
+    """
+    with _panel_style():
+        fig, axes = plt.subplots(1, len(y_true), figsize=_inches(size_cm))
+        for ax, target in zip(axes, y_true):
+            _, edge = TARGET_COLORS[target]
+            true, predicted = y_true[target], y_pred[target]
+            ax.scatter(
+                true,
+                predicted,
+                s=0.6,
+                alpha=0.12,
+                color=edge,
+                linewidths=0,
+                rasterized=True,
+            )
+            lo = min(true.min(), predicted.min())
+            hi = max(true.max(), predicted.max())
+            ax.plot([lo, hi], [lo, hi], color="#333333", linestyle="--", linewidth=0.6)
+            r2 = 1 - ((true - predicted) ** 2).sum() / ((true - true.mean()) ** 2).sum()
+            ax.text(
+                0.03,
+                0.97,
+                f"R² = {r2:.3f}",
+                transform=ax.transAxes,
+                ha="left",
+                va="top",
+                fontsize=7,
+            )
+            ax.set_title(TARGET_NAMES[target], fontsize=8)
+            ax.set_xlabel("True (z within protein)")
+            ax.tick_params(length=2, width=0.6)
+        axes[0].set_ylabel("Predicted (z)")
+        _save_panel(fig, path)
+    return fig
+
+
+def _feature_bars(
+    ax: plt.Axes, target: str, values: pd.Series, errors: pd.Series | None = None
+) -> None:
+    """Horizontal bars of per-feature values, largest at the top."""
+    fill, edge = TARGET_COLORS[target]
+    ax.barh(
+        values.index,
+        values,
+        xerr=errors,
+        height=0.65,
+        color=fill,
+        edgecolor=edge,
+        linewidth=0.5,
+        error_kw={"elinewidth": 0.6, "ecolor": "#555555", "capsize": 0},
+    )
+    ax.set_ylim(-0.6, len(values) - 0.4)
+    ax.set_title(TARGET_NAMES[target], fontsize=8)
+    ax.grid(axis="x", alpha=0.3, linewidth=0.4)
+    ax.tick_params(axis="y", labelsize=7, length=0)
+    ax.tick_params(axis="x", length=2, width=0.6)
+
+
+def plot_coefficients(
+    coefficients: dict[str, pd.DataFrame],
+    path: Path,
+    top_n: int = 15,
+    size_cm: tuple[float, float] = (16.5, 5.4),
+) -> plt.Figure:
+    """
+    The `top_n` largest elastic-net coefficients per target, mean ± SD over folds.
+
+    `coefficients` maps each target to a frame with "mean" and "std" columns, one
+    row per feature. Saved as `path` (.svg and .png) and returned for display.
+    """
+    with _panel_style():
+        fig, axes = plt.subplots(1, len(coefficients), figsize=_inches(size_cm))
+        for ax, (target, coefs) in zip(axes, coefficients.items()):
+            top = coefs.loc[coefs["mean"].abs().sort_values().index[-top_n:]]
+            _feature_bars(ax, target, top["mean"], top["std"])
+            ax.axvline(0, color="#888888", linewidth=0.6)
+            ax.set_xlabel("Coefficient (target SD per feature SD)")
+        _save_panel(fig, path, pad=1.2)
+    return fig
+
+
+def plot_importance(
+    importance: pd.DataFrame,
+    path: Path,
+    top_n: int = 15,
+    size_cm: tuple[float, float] = (16.5, 5.4),
+) -> plt.Figure:
+    """
+    The `top_n` features by mean |attribution| per target.
+
+    `importance` has one row per feature and one column per target. Saved as
+    `path` (.svg and .png) and returned for display.
+    """
+    with _panel_style():
+        fig, axes = plt.subplots(1, len(importance.columns), figsize=_inches(size_cm))
+        for ax, target in zip(axes, importance.columns):
+            _feature_bars(ax, target, importance[target].nlargest(top_n).iloc[::-1])
+            ax.set_xlabel("Mean |attribution| (target SD)")
+        _save_panel(fig, path, pad=1.2)
+    return fig
 
 
 if __name__ == "__main__":
