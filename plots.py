@@ -166,7 +166,7 @@ def _save_panel(fig: plt.Figure, path: Path, pad: float = 0.3) -> None:
 
 
 def plot_target_distributions(
-    data: pd.DataFrame, path: Path, size_cm: tuple[float, float] = (9.4, 3.3)
+    data: pd.DataFrame, path: Path, size_cm: tuple[float, float] = (11.47, 3.3)
 ) -> None:
     """
     Histograms of the per-residue targets (Cα RMSD and lDDT) over every residue
@@ -219,7 +219,7 @@ def plot_set_comparison(
     values: pd.DataFrame,
     path: Path,
     connect: bool,
-    size_cm: tuple[float, float] = (10.5, 4.4),
+    size_cm: tuple[float, float] = (16.97, 5.0),
 ) -> plt.Figure:
     """
     Mean per-protein ρ of several feature sets, one panel per target.
@@ -279,7 +279,7 @@ def plot_oof_scatter(
     y_true: dict[str, pd.Series],
     y_pred: dict[str, pd.Series],
     path: Path,
-    size_cm: tuple[float, float] = (10.5, 4.4),
+    size_cm: tuple[float, float] = (16.97, 6.5),
 ) -> plt.Figure:
     """
     True vs. out-of-fold predicted target (z within protein), one panel per target,
@@ -349,7 +349,7 @@ def plot_coefficients(
     coefficients: dict[str, pd.DataFrame],
     path: Path,
     top_n: int = 15,
-    size_cm: tuple[float, float] = (16.5, 5.4),
+    size_cm: tuple[float, float] = (16.97, 7.5),
 ) -> plt.Figure:
     """
     The `top_n` largest elastic-net coefficients per target, mean ± SD over folds.
@@ -372,7 +372,7 @@ def plot_importance(
     importance: pd.DataFrame,
     path: Path,
     top_n: int = 15,
-    size_cm: tuple[float, float] = (16.5, 5.4),
+    size_cm: tuple[float, float] = (16.97, 7.5),
 ) -> plt.Figure:
     """
     The `top_n` features by mean |attribution| per target.
