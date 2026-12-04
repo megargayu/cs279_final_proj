@@ -2,7 +2,10 @@
 Plots of per-residue metrics, e.g. how starting and experimental structures differ.
 """
 
+from pathlib import Path
+
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import seaborn as sns
 from matplotlib.colors import LinearSegmentedColormap
@@ -119,3 +122,80 @@ def create_metric_heatmap(
         ax.set_title(title)
     fig.tight_layout()
     plt.show()
+
+
+# Colors of the RMSD and lDDT target boxes in figures.odp.
+TARGET_COLORS = {"ca_rmsd": ("#b3cac7", "#81aca6"), "lddt": ("#81aca6", "#4f7c76")}
+
+
+def plot_target_distributions(
+    data: pd.DataFrame, path: Path, size_cm: tuple[float, float] = (9.4, 3.3)
+) -> None:
+    """
+    Histograms of the per-residue targets (Cα RMSD and lDDT) over every residue
+    row of `data` (see `dataset.load_dataset`), with a dashed line at each median.
+
+    Styled for figures.odp (Times New Roman, the target boxes' colors) and saved
+    at `size_cm` (width, height) as `path` with a .svg and a 300-dpi .png suffix.
+    RMSD has a log x-axis since it runs from ~0.1 to ~50 Å with most residues
+    near 2 Å.
+    """
+    with plt.rc_context(
+        {
+            "font.family": "serif",
+            "font.serif": ["Times New Roman", "DejaVu Serif"],
+            "font.size": 8,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.edgecolor": "#555555",
+            "xtick.color": "#555555",
+            "ytick.color": "#555555",
+            "svg.fonttype": "none",  # keep text as text in the SVG
+        }
+    ):
+        fig, axes = plt.subplots(1, 2, figsize=(size_cm[0] / 2.54, size_cm[1] / 2.54))
+        specs = [
+            ("ca_rmsd", "Cα RMSD (Å)", np.geomspace(0.05, 60, 41), "{:.1f} Å"),
+            ("lddt", "lDDT", np.linspace(0, 1, 41), "{:.2f}"),
+        ]
+        for ax, (column, label, bins, fmt) in zip(axes, specs):
+            fill, edge = TARGET_COLORS[column]
+            values = data[column].dropna()
+            counts, _, _ = ax.hist(
+                values, bins=bins, color=fill, edgecolor=edge, linewidth=0.5
+            )
+            ax.set_ylim(0, counts.max() * 1.2)  # room for the median label
+            median = values.median()
+            right = column == "ca_rmsd"  # label right of the line, else left
+            ax.axvline(median, color="#333333", linestyle="--", linewidth=0.8)
+            ax.annotate(
+                f"median {fmt.format(median)}",
+                xy=(median, 1),
+                xycoords=("data", "axes fraction"),
+                xytext=(3 if right else -3, -2),
+                textcoords="offset points",
+                ha="left" if right else "right",
+                va="top",
+                fontsize=7,
+            )
+            if column == "ca_rmsd":
+                ax.set_xscale("log")
+                ax.set_xticks([0.1, 1, 10, 50], ["0.1", "1", "10", "50"])
+            else:
+                ax.set_xlim(0, 1)
+            ax.set_xlabel(label)
+            ax.tick_params(length=2, width=0.6)
+        axes[0].set_ylabel("Residues")
+        fig.tight_layout(pad=0.3, w_pad=1.0)
+        for suffix in (".svg", ".png"):
+            fig.savefig(path.with_suffix(suffix), dpi=300, transparent=True)
+        plt.close(fig)
+
+
+if __name__ == "__main__":
+    from dataset import load_dataset
+
+    # Panel for figures.odp; see also render_examples.py.
+    out_dir = Path(__file__).parent / "figure_panels"
+    out_dir.mkdir(exist_ok=True)
+    plot_target_distributions(load_dataset(), out_dir / "target_distributions")
