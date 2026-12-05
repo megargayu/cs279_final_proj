@@ -36,6 +36,10 @@
 \author{Ayush Garg}
 \date{December 2026}
 
+% Cross-references whose numbers follow the labels (the whole phrase is the link).
+\newcommand{\figref}[1]{\hyperref[#1]{Figure~\ref*{#1}}}
+\newcommand{\supptabref}[1]{\hyperref[#1]{Supplementary Table~\ref*{#1}}}
+
 \newcommand{\group}[1]{\midrule\multicolumn{4}{>{\raggedright\arraybackslash}p{\dimexpr0.88\textwidth+6\tabcolsep\relax}}{\textbf{#1}}\\\midrule}
 
 % Uncomment to move every figure to the end of the paper (otherwise inline).
@@ -76,15 +80,15 @@ To address this, we propose an interpretable ElasticNet regression model trained
 
 \section{Methods}
 \subsection{Data}
-Data was taken from the Critical Assessment of Structure Prediction (CASP) competition, specifically CASP11-14s' refinement tasks \cite{Modi2016,Hovan2017,Read2019,Simpkin2021}. Each refinement task included one or more sample conformations of a protein, which we label as ``starting'' conformations, with one determined experimental structure provided, which we label as the ``experimental''. Note that CASP14 included SARS-Cov-2 targets with no released experimental structures, which were therefore dropped from the dataset \cite{Simpkin2021}. The final dataset included $n=22,945$ residues across 145 proteins; more information can be found in \hyperref[fig:figure_1]{Figure 1}.\footnote{Note that a script (\texttt{casp\_download.py}) is provided in the codebase to download and process the data.}
+Data was taken from the Critical Assessment of Structure Prediction (CASP) competition, specifically the refinement categories of CASP11--14 \cite{Modi2016,Hovan2017,Read2019,Simpkin2021}. Each refinement target included one or more sample conformations of a protein, which we label as ``starting'' conformations, with one experimentally determined structure, which we label as ``experimental''. Note that CASP14 included SARS-CoV-2 targets with no released experimental structures, which were therefore dropped from the dataset \cite{Simpkin2021}. The final dataset included $n=22{,}945$ residues from 145 starting models of 130 distinct targets (CASP14 provided several starting models for some targets); more information can be found in \figref{fig:figure_1}.\footnote{Note that a script (\texttt{casp\_download.py}) is provided in the codebase to download and process the data.}
 
 \subsection{Features}
 Rosetta \cite{leman2020rosetta} was chosen as the evaluation suite for starting protein conformations, extracted through PyRosetta \cite{chaudhury2010pyrosetta}. These include the \texttt{ref2015} energy function
 \cite{alford2017ref2015,lazaridis1999solvation,kortemme2003hbond,shapovalov2011dunbrack}
 and multiple other metrics
 \cite{conway2014cartbonded,sheffler2009rosettaholes,chennamsetty2009sap,lauer2012sap,kabsch1983dssp,legrand1993sasa,mcdonald1994hbond,ramachandran1963,rosetta_residueselectors}.
-Output features were chosen to be \texttt{RMSD} \cite{kabsch1976rmsd} and
-\texttt{lDDT} \cite{mariani2013lddt}. More information can be found in \hyperref[tab:features]{Supplementary Table 1}.
+The targets were per-residue \texttt{RMSD} \cite{kabsch1976rmsd} and
+\texttt{lDDT} \cite{mariani2013lddt}. All features and descriptions can be found in \supptabref{tab:features}.
 
 \begin{figure}
     \centering
@@ -95,15 +99,15 @@ Output features were chosen to be \texttt{RMSD} \cite{kabsch1976rmsd} and
     \label{fig:figure_1}
 \end{figure}
 
-Each numeric metric for each residue in each starting model was z-scored based on the distribution of that metric across all residues in that starting model, including target metrics. \texttt{ca\_rmsd} was transformed to $\log{(1+\mathtt{ca\_rmsd})}$ to fix heavy right-skewing before z-scoring.
+Backbone angles $\phi$, $\psi$ and $\omega$ were encoded by sine and cosine, and \texttt{cart\_bonded} and \texttt{ca\_rmsd} (RMSD target) was transformed to $\log(1+x)$ because of skewness. For 17 of the metrics\footnote{\texttt{fa\_atr}, \texttt{fa\_elec}, \texttt{fa\_rep}, \texttt{fa\_sol}, \texttt{fa\_dun}, \texttt{rama\_prepro}, \texttt{sasa\_hydrophobic}, \texttt{sasa\_polar}, \texttt{sc\_neighbors}, \texttt{hbond\_lr\_bb}, \texttt{hbond\_count}, \texttt{packstat}, \texttt{buried\_unsat}, \texttt{ss\_E}, \texttt{ss\_H}, \texttt{cart\_bonded} and \texttt{sap}.}, sequence and spatial means were also calculated: over $\pm2$ and $\pm5$ neighbors (metrics \texttt{*\_seq2} and \texttt{*\_seq5}) and over all residues within 10~\AA{} (metrics \texttt{*\_sp10}), plus the number of such residues (\texttt{ca\_neighbors\_sp10}). Every numeric feature, including targets, was then z-scored based on the distribution of that feature across all residues in the same starting model (clipped to $\pm5$). The models therefore predicted residues' \textit{relative} error compared to the rest of the protein, not its absolute error.
 
 \subsection{Model Selection}
-ElasticNet \cite{zou2005elasticnet} is a linear regression model using $L_1$ and $L_2$ penalties (with Ridge and Lasso optimization). It works well when features exhibit potential correlation, and can be easily interpreted by extracting $\beta$ coefficients for each input feature, which is why it was chosen for this paper. scikit-learn \cite{scikit-learn} was used for training and analysis, and two models were created (one for each target).
+ElasticNet \cite{zou2005elasticnet} is a linear regression model that combines the Lasso ($L_1$) and Ridge ($L_2$) penalties. It works well when features are correlated, and through standardization (z-scoring) it can be easily interpreted by comparing $\beta$ coefficients of input features, which is why it was chosen for this paper. scikit-learn \cite{scikit-learn} was used for training and analysis, and two models were created (one for each target).
 \subsection{Training}
-Each residue was considered a different input to both models to allow for differing lengths of sequences. A $5$-fold cross validation grouped by protein\footnote{Residues from the same protein (even in differing starting conformations) were grouped into the same fold to prevent test/train leakage, as inter-structure residue metrics can be dependent on each other.}, with each train/test split also selecting best regularization strength $\alpha$ and $L_1$ ratios for optimization of results.
+Each residue was a separate input to both models, allowing for proteins of different lengths. The models were evaluated with $5$-fold cross-validation grouped by protein\footnote{Residues from the same protein (even in differing starting conformations) were grouped into the same fold to prevent test/train leakage, as inter-structure residue metrics can be dependent on each other.}.
 
 \subsection{Ablation}
-A small ablation study was performed to determine which pieces of added complexity actually increased performance. This included adding sequence and spatial context (see \hyperref[fig:figure_1]{Figure 1}). Initially included whole-sequence features were dropped due to not adding much to performance while increasing the input space substantially\footnote{The single \texttt{struct\_*} features most likely could not be useful as all prediction was done within a protein, and so having the same metric across all residues did not provide any additional information. $\mathtt{structural} \times \mathtt{context}$ was added to try to fix this, but these features also did not seem to contribute.} (see \hyperref[fig:figure_2]{Figure 2}). 
+A small ablation study was performed to determine which pieces of added complexity actually increased performance. This included adding sequence and spatial context (see \figref{fig:figure_1}). Initially included whole-structure (\texttt{struct\_*}) features were dropped as they did not add to performance while increasing the input space substantially\footnote{A whole-structure feature has the same value for every residue of a starting structure, so it has no effect when predicting per-residue errors. $\mathtt{structural} \times \mathtt{context}$ interactions, which could let a protein's overall state change how much a residue feature counts, were added to try to fix this, but these features also did not contribute. (A linear model would not be able to construct these features, which are non-linear.)} (see \figref{fig:figure_2}).
 
 \section{Results and Analysis}
 \begin{figure}
@@ -116,7 +120,7 @@ A small ablation study was performed to determine which pieces of added complexi
 \end{figure}
 
 \subsection{Performance}
-The models gave a final performance of $R^2=0.343$ and $R^2=0.368$ for \texttt{RMSD} and \texttt{lDDT} respectively across all folds, with corresponding Spearman correlations of $\rho=0.525$ and $\rho=0.560$ respectively. The ablation study showed that the addition of sequence and spatial context greatly increased performance, but structural features did not contribute as much and increased complexity, and therefore were dropped (\hyperref[fig:figure_2]{Figure 2}). These final results are not particularly high but can still be useful for identifying which residues are incorrectly placed and serves as a good baseline for analysis. Further improvements could be made by using more complex models, such as neural networks, or by adding more features from more complex analytics, especially knowledge-based functions or machine-learned metrics.
+The models gave a final performance of $R^2=0.343$ and $R^2=0.368$ for \texttt{RMSD} and \texttt{lDDT} respectively (over all test folds), with mean per-protein Spearman correlations of $\rho=0.525$ and $\rho=0.560$ respectively. In the ablation study, adding sequence and spatial context raised mean $\rho$ by $0.093$ for \texttt{RMSD} and $0.086$ for \texttt{lDDT} (and $R^2$ from $0.219$ to $0.343$ and from $0.252$ to $0.368$), while whole-structure features did not change performance and increased complexity, and therefore were dropped (\figref{fig:figure_2}). These results are not particularly accurate but can still be useful for identifying which residues are incorrectly placed, and serve as a good interpretable baseline for analysis.
 
 \subsection{Overall Feature Importance}
 \begin{figure}
@@ -124,32 +128,32 @@ The models gave a final performance of $R^2=0.343$ and $R^2=0.368$ for \texttt{R
   \makebox[\textwidth][c]{%
         \includegraphics[width=\dimexpr\paperwidth-2in\relax]{figure_3.pdf}
       }
-    \caption[\textit{Top:} ElasticNet $\beta$ coefficients for each input feature, averaged across all folds. Higher magnitudes indicate that the feature is more important for predicting the target. \textit{Bottom:} Actual global importance, taking into account the distribution of features across the dataset.]{\textit{Top:} ElasticNet $\beta$ coefficients for each input feature, averaged across all folds. Higher coefficients indicate that the feature is more important for predicting the target. \textit{Bottom:} Actual global importance, taking into account the distribution of features across the dataset\footnotemark.}
-    \figurefootnote{Global importance of feature $k$ is $\frac{1}{n}\sum_{i=1}^{n} \left|\beta_k^{(f(i))}\left(x_{ik} - \bar{x}_k^{(f(i))}\right)\right|$, where $n=22,945$, the number of residues in the whole dataset, and $f(i)$ is the ElasticNet model for which residue $i$ is in the test set. Note \texttt{aa} is calculated differently.}
+    \caption[\textit{Top:} ElasticNet $\beta$ coefficients for each input feature, averaged across all folds. Higher magnitudes indicate that the feature is more important for predicting the target. \textit{Bottom:} Actual global importance, taking into account the distribution of features across the dataset.]{\textit{Top:} ElasticNet $\beta$ coefficients for each input feature, averaged across all folds. Higher magnitudes indicate that the feature is more important for predicting the target. \textit{Bottom:} Actual global importance, taking into account the distribution of features across the dataset\footnotemark.}
+    \figurefootnote{Global importance of feature $k$ is $\frac{1}{n}\sum_{i=1}^{n} \left|\beta_k^{(f(i))}\left(x_{ik} - \bar{x}_k^{(f(i))}\right)\right|$, where $n=22{,}945$, the number of residues in the whole dataset, $f(i)$ is the ElasticNet model for which residue $i$ is in the test set.}
     \label{fig:figure_3}
 \end{figure}
 
-Feature importance was calculated by both raw $\beta$ coefficients and global importance, as shown in \hyperref[fig:figure_3]{Figure 3}. An increase in energy for \texttt{fa\_elec} (Coulomb interactions) and \texttt{fa\_atr}\footnote{Note \texttt{fa\_atr\_seq2}, \texttt{fa\_atr\_seq5}, and \texttt{fa\_atr\_sp10} were all important. Since these are highly correlated and indicate the same metric at different resolutions, we can discuss all three as the same. Similar patterns were observed for other features.} (attractive van der Waals) across both RMSD and lDDT would increase RMSD and decrease lDDT. However, RMSD also was heavily influenced by \texttt{gap\_distance} (chain breaks) and \texttt{sasa\_polar} (solvent-accessible surface area for polar atoms), while lDDT notably included \texttt{aa} (amino acid names). The differences in RMSD and lDDT make sense especially as RMSD is more sensitive to overall structure deviations (hence e.g. chain breaks), and lDDT also takes into account side chains (which is why amino acid names are so important). A full chart can be found in \hyperref[fig:figure_3]{Figure 3} and detailed descriptions of all features can be found in \hyperref[tab:features]{Supplementary Table 1}.
+Feature importance was calculated by both raw $\beta$ coefficients and global importance, as shown in \figref{fig:figure_3}. For both targets, residues whose neighborhoods had higher (less favorable) \texttt{fa\_elec} (Coulomb interactions) and \texttt{fa\_atr}\footnote{Note \texttt{fa\_atr\_seq2}, \texttt{fa\_atr\_seq5}, and \texttt{fa\_atr\_sp10} were all important. Since these are highly correlated and indicate the same metric at different resolutions, we can discuss all three as the same. Similar patterns were observed for other features.} (attractive van der Waals) energies were predicted to have higher RMSD and lower lDDT. RMSD was also heavily influenced by \texttt{gap\_distance} (distance to the nearest chain break), with residues closer to a break predicted to be worse; this makes sense as RMSD is more sensitive to larger structural deviations, such as poorly anchored segments next to missing residues. For lDDT, some amino acids (\texttt{aa}) have among the largest coefficients, which may be because per-residue lDDT includes side-chain atoms, so residues with long side chains (e.g.\ \texttt{W}, \texttt{R}, \texttt{Y}) tend to score worse. However, there is also large variation in these results, especially shown by \texttt{aa} being 13th in global importance. Detailed descriptions of all features can be found in \supptabref{tab:features}.
 
 \subsection{Case Study: TR760}
 
 \begin{figure}
   \centering
   \makebox[\textwidth][c]{%
-        \includegraphics[width=\dimexpr\paperwidth-2in\relax]{figure_4.pdf}
+        \includegraphics[width=0.98\dimexpr\paperwidth-2in\relax]{figure_4.pdf}
       }
-    \caption{Example protein (\texttt{TR760}) metrics through the ElasticNet model that wasn't trained on that protein's fold. Note that residues 169-177 are missing for this protein, and z-scores are within the protein. \textit{Top}: per-residue RMSD and lDDT predictions, with true values in gray. \textit{Middle}: 3D visualization of predictions and true values, with red indicating a residue worse than the median residue in the protein, and blue indicating a residue better than the median. \textit{Bottom}: Attribution of top 10 input features to RMSD and lDDT for \texttt{TR760}.}
+    \caption{Predictions for an example protein, \texttt{TR760}. Residues 169--177 are missing, and z-scores are within the protein. \textit{Top}: per-residue RMSD and lDDT predictions, with true values in gray. \textit{Middle}: predicted and true error on the structure (red: worse than the protein's median residue; blue: better). \textit{Bottom}: the 10 largest feature attributions to RMSD and lDDT for \texttt{D181} and \texttt{I217}.}
     \label{fig:figure_4}
 \end{figure}
 
-A protein with an approximately average RMSD and lDDT, \texttt{TR760} (see \hyperref[fig:figure_1]{Figure 1} for exact values), was chosen to show model predictions on specific proteins. A further analysis was run on residue \texttt{D181} (worst predicted error) and \texttt{I217} (worst true error). For \texttt{D181}, most of the error comes from the chain break in the protein structure (from residue 169 to 177, through \texttt{cart\_bonded} and \texttt{gap\_distance}), with additional contributions from \texttt{fa\_atr} (attractive van der Waals) and \texttt{rama\_prepro} (ramachandran probabilities). Meanwhile, for \texttt{I217}, the error is primarily due to the \texttt{fa\_elec} (Coulomb interactions) and \texttt{fa\_atr} (attractive van der Waals) features. The full results of this analysis can be found in \hyperref[fig:figure_4]{Figure 4}. 
+To demonstrate model predictions on a specific protein, we chose \texttt{TR760}, the starting model with the median per-protein lDDT $\rho$ ($\rho=0.596$). A further analysis was run on two residues chosen by lDDT: \texttt{D181} (worst predicted lDDT) and \texttt{I217} (worst true lDDT). Note that \texttt{D181} is the third worst true lDDT, so the model's prediction was mostly correct. Most of its predicted error comes from the nearby chain break (residues 169--177 are missing), through \texttt{gap\_distance} and \texttt{cart\_bonded}; the latter is partly an artifact of the gap, since bonds across missing residues appear strongly strained. Additional contributions come from \texttt{fa\_atr} (attractive van der Waals) and \texttt{rama\_prepro} (Ramachandran probabilities). \texttt{I217} was also predicted to be well below average (predicted lDDT $z=-1.26$ and RMSD $z=+1.18$), though less extreme than its true error, primarily due to the \texttt{fa\_elec} (Coulomb interactions) and \texttt{fa\_atr} (attractive van der Waals) features. The full results of this analysis can be found in \figref{fig:figure_4}.
 
 Notably, these results indicate certain regions that need refinement, and why they are problematic, which can be used to guide well-informed improvements in predicted structure.
 
-\subsection{Learnings and Future Work}
+\section{Conclusion}
 This paper has introduced a simple, interpretable model for predicting per-residue error in protein structure prediction. The model can be used to identify which residues are problematic and why, which can be used to guide improvements in predicted structures. Personally, this taught me a lot about what each factor means when running protein structure prediction and how well Rosetta energy functions are able to predict error.
 
-However, this model is still limited. The performance is not particularly high, with more complex models potentially increasing performance. Additionally, more features could be added, especially knowledge-based functions or machine-learned metrics, as long as they remain interpretable. Finally, this model is currently only trained on the CASP dataset, which may have biases in the way starting conformations are selected; so future work could include testing on other datasets or real-world applications.
+However, this model is still limited. The performance is not particularly high, and more complex models (e.g. small neural networks), could potentially increase it while maintaining accuracy. Additionally, more features could be added, especially knowledge-based functions or machine-learned metrics, as long as they remain interpretable. Because the targets are relative to each protein, the model also currently only gives relative residue scores. Finally, this model is currently only trained on CASP refinement targets, whose starting models are already fairly accurate and may have biases in the way they are selected; so future work could include testing on other datasets or real-world applications.
 
 
 
@@ -157,7 +161,7 @@ However, this model is still limited. The performance is not particularly high, 
 \begin{singlespace}
 \renewcommand{\tablename}{Supplementary Table} % local to this group
 \begin{longtable}{>{\raggedright}p{0.25\textwidth} >{\raggedright}p{0.08\textwidth} p{0.47\textwidth} >{\raggedright\arraybackslash}p{0.08\textwidth}}
-  \caption{Input and Output Features for models, including dropped parameters. Note these are original raw features; some were transformed, see \hyperref[fig:figure_1]{Figure 1}.}\label{tab:features}\\
+  \caption{Input and Output Features for models, including dropped parameters. Note these are original raw features; some were transformed, see \figref{fig:figure_1}.}\label{tab:features}\\
 \toprule
 Feature & Units & Description & Ref. \\
 \endfirsthead
@@ -179,7 +183,7 @@ Feature & Units & Description & Ref. \\
 \texttt{fa\_intra\_rep} & REU & \texttt{fa\_rep} between atoms within the same residue (internal clashes). & \cite{alford2017ref2015} \\
 \texttt{fa\_intra\_sol\_xover4} & REU & Penalizes hydrophobic atoms similar to \texttt{fa\_sol} using pairs within the same residue that are more than four bonds apart. & \cite{lazaridis1999solvation,alford2017ref2015} \\
 \texttt{lk\_ball\_wtd} & REU & Takes into account directionality and hydrogen bond locations when calculating polar molecule-water effects. & \cite{alford2017ref2015} \\
-\texttt{fa\_elec} & REU & Coulomb interactions between residues, with a non-constant dielectric to approximate shielding between residues.\footnote{Usually, the Coulomb equation is $\frac{k_e \cdot q_iq_j}{\varepsilon \cdot r}$, where $\varepsilon$ is a constant that includes a medium's reduction of electrostatic force. Rosetta uses a non-constant $\varepsilon$ to simulate residue shielding more accurately \cite{alford2017ref2015}}. & \cite{alford2017ref2015} \\
+\texttt{fa\_elec} & REU & Coulomb interactions between residues, with a non-constant dielectric to approximate shielding between residues\footnote{Usually, the Coulomb equation is $\frac{k_e \cdot q_iq_j}{\varepsilon \cdot r}$, where $\varepsilon$ is a constant that includes a medium's reduction of electrostatic force. Rosetta uses a non-constant $\varepsilon$ to simulate residue shielding more accurately \cite{alford2017ref2015}.} & \cite{alford2017ref2015} \\
 \texttt{pro\_close} & REU & Penalizes incorrect \texttt{proline} (an amino acid that can form rings) ring geometry. & \cite{alford2017ref2015} \\
 \texttt{hbond\_sr\_bb} & REU & Short backbone hydrogen bonds (residues close in sequence, e.g.\ for $\alpha$-helices). & \cite{kortemme2003hbond,alford2017ref2015} \\
 \texttt{hbond\_lr\_bb} & REU & Long backbone hydrogen bonds (residues far apart in sequence, e.g.\ for $\beta$-sheets). & \cite{kortemme2003hbond,alford2017ref2015} \\
@@ -195,8 +199,8 @@ Feature & Units & Description & Ref. \\
 
 \group{Per-residue features: solvent exposure and hydrogen bonding}
 \texttt{sasa\_hydrophobic} & \AA$^2$ & Solvent-accessible surface area of residues' hydrophobic (nonpolar) atoms. & \cite{legrand1993sasa} \\
-\texttt{sasa\_polar} & \AA$^2$ & Solvent-accessible surface area of the residues' hydrophillic (polar) atoms. & \cite{legrand1993sasa} \\
-\texttt{sc\_neighbors} & count & Neighbor count weighted by distance and by angle - higher means more buried. & \cite{rosetta_residueselectors} \\
+\texttt{sasa\_polar} & \AA$^2$ & Solvent-accessible surface area of the residues' hydrophilic (polar) atoms. & \cite{legrand1993sasa} \\
+\texttt{sc\_neighbors} & count & Neighbor count weighted by distance and by angle; higher means more buried. & \cite{rosetta_residueselectors} \\
 \texttt{layer} & label & Labels \texttt{core}, \texttt{boundary}, or \texttt{surface} from \texttt{sc\_neighbors} with thresholding (duplicates \texttt{sc\_neighbors}; \textit{dropped}). & \cite{rosetta_residueselectors} \\
 \texttt{hbond\_count} & count & Number of hydrogen bonds the residue is in. & \cite{kortemme2003hbond} \\
 \texttt{buried\_unsat} & count & Buried polar heavy atoms with no hydrogen bond. & \cite{mcdonald1994hbond} \\
@@ -208,15 +212,20 @@ Feature & Units & Description & Ref. \\
 \group{Per-residue features: secondary structure and backbone geometry}
 \texttt{dssp} & label & Secondary structure assigned by the DSSP algorithm from model's backbone, compared by reducing to helix (H), strand (E), or loop (L). & \cite{kabsch1983dssp} \\
 \texttt{ss\_H}, \texttt{ss\_E}, \texttt{ss\_L} & binary & One-hot encoding of \texttt{dssp} (\texttt{ss\_L} is redundant and was \textit{dropped}). & \cite{kabsch1983dssp} \\
-\texttt{phi}, \texttt{psi} & degrees & Backbone dihedral angles $\phi$ and $\psi$. & \cite{ramachandran1963} \\
-\texttt{omega\_angle} & degrees & Dihedral angle $\omega$. & -- \\
+\texttt{phi}, \texttt{psi} & degrees & Backbone dihedral angles $\phi$ and $\psi$ (encoded by their sine and cosine). & \cite{ramachandran1963} \\
+\texttt{omega\_angle} & degrees & Dihedral angle $\omega$ (encoded by its sine and cosine). & -- \\
 \texttt{cart\_bonded} & REU & Strain from bond lengths, bond angles and torsions deviating from ideal values. & \cite{conway2014cartbonded} \\
 
 \group{Per-residue features: chain breaks}
 \texttt{chain\_break} & binary & 1 if the peptide bond to the previous or next residue is broken. & -- \\
-\texttt{gap\_distance} & residues & Number of residues to the nearest chain break or chain end, max 10. & -- \\
+\texttt{gap\_distance} & count & Number of residues to the nearest chain break or chain end, max 10. & -- \\
 
-\group{Whole-structure features (\textit{dropped in ablation; see \hyperref[fig:figure_2]{Figure 2}})}
+\group{Per-residue features: neighborhood context (derived)}
+\texttt{<f>\_seq2}, \texttt{<f>\_seq5} & -- & Mean of metric \texttt{<f>} over $\pm2$ or $\pm5$ residues along the chain, for 17 metrics (see Methods). & -- \\
+\texttt{<f>\_sp10} & -- & Mean of metric \texttt{<f>} over all residues with C$\alpha$ atoms within 10~\AA{}. & -- \\
+\texttt{ca\_neighbors\_sp10} & count & Number of residues with C$\alpha$ atoms within 10~\AA{}. & -- \\
+
+\group{Whole-structure features (\textit{dropped in ablation; see \figref{fig:figure_2}})}
 \texttt{n\_residues} & count & Number of protein residues. & -- \\
 \texttt{total\_score} & REU & Total ref2015 energy of the structure. & \cite{alford2017ref2015} \\
 \texttt{score\_per\_residue} & REU & \texttt{total\_score} divided by \texttt{n\_residues}. & \cite{alford2017ref2015} \\
