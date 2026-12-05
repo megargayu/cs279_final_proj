@@ -29,8 +29,8 @@ from pymol import cmd
 # PyMOL's `run` sets __file__ to its own package, but the code object keeps this file's path.
 PROJECT = Path(inspect.getframeinfo(inspect.currentframe()).filename).resolve().parent
 sys.path.insert(0, str(PROJECT))
-from casp_download import base_target  # noqa: E402  (standard library only)
-from error_colors import badness_ranks, rank_color  # noqa: E402
+from casp_download import base_target
+from error_colors import badness_ranks, rank_color
 
 PREDICTIONS = PROJECT / "data" / "residue_predictions.csv"
 OUT_DIR = PROJECT / "figure_panels"
