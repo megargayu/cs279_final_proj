@@ -23,3 +23,4 @@ figure_*.pdf
 # Tex outputs
 main.*
 !main.tex
+!main.pdf
